@@ -73,6 +73,9 @@ export async function authorizationMiddleware(
     if (!streamMeta?.public) {
       if (!jwtClaims)
         return wrapAuthorizationError(401, ErrorCode.UNAUTHORIZED, "unauthorized", corsOrigin);
+      if (jwtClaims.stream_id !== undefined && jwtClaims.stream_id !== c.get("streamId")) {
+        return wrapAuthorizationError(403, ErrorCode.FORBIDDEN, "forbidden", corsOrigin);
+      }
     }
   } else {
     if (!jwtClaims)
