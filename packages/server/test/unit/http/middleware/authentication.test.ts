@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { env } from "cloudflare:test";
+import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { SignJWT } from "jose";
 import {
   extractBearerToken,
@@ -8,6 +8,7 @@ import {
   lookupProjectConfig,
 } from "../../../../src/http/middleware/authentication";
 import type { ProjectConfig } from "../../../../src/http/middleware/authentication";
+import { createStreamWorker } from "../../../../src/http/worker";
 
 // ============================================================================
 // JWT Test Helpers
@@ -165,4 +166,49 @@ describe("verifyProjectJwtMultiKey", () => {
     const claims = await verifyProjectJwtMultiKey(token, config);
     expect(claims).toBeNull();
   });
+});
+
+it("restricts private stream GET and HEAD to the scoped JWT's stream", async () => {
+  const worker = createStreamWorker();
+  const projectId = "private-read-project";
+  const scopedStream = "private:a";
+  const otherStream = "private:b";
+  await env.REGISTRY.put(projectId, JSON.stringify({ signingSecrets: [SECRET] }));
+
+  const request = async (streamId: string, token: string, init: RequestInit) => {
+    const ctx = createExecutionContext();
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", `Bearer ${token}`);
+    const response = await worker.app.request(
+      `/v1/stream/${projectId}/${encodeURIComponent(streamId)}`,
+      { ...init, headers },
+      env,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    return response;
+  };
+
+  const writer = await createTestJwt(validClaims({ sub: projectId }), SECRET);
+  for (const streamId of [scopedStream, otherStream]) {
+    const created = await request(streamId, writer, {
+      method: "PUT",
+      headers: { "Content-Type": "text/plain" },
+      body: streamId,
+    });
+    expect(created.status).toBe(201);
+  }
+
+  const readClaims = validClaims({ sub: projectId, scope: "read" });
+  const scoped = await createTestJwt({ ...readClaims, stream_id: scopedStream }, SECRET);
+  const unscoped = await createTestJwt(readClaims, SECRET);
+  for (const method of ["GET", "HEAD"]) {
+    const own = await request(scopedStream, scoped, { method });
+    expect(own.status).toBe(200);
+    if (method === "GET") expect(await own.text()).toBe(scopedStream);
+    const other = await request(otherStream, unscoped, { method });
+    expect(other.status).toBe(200);
+    if (method === "GET") expect(await other.text()).toBe(otherStream);
+    expect((await request(otherStream, scoped, { method })).status).toBe(403);
+  }
 });
