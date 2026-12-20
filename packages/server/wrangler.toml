@@ -62,5 +62,13 @@ type = "Text"
 globs = ["**/*.sql"]
 fallthrough = true
 
-[observability]
+[observability.logs]
 enabled = true
+invocation_logs = true
+destinations = ["clickstack-logs"]
+persist = false
+
+[observability.traces]
+enabled = true
+destinations = ["clickstack-traces"]
+persist = false
