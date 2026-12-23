@@ -24,7 +24,7 @@ export async function readStreamHttp(
       const meta = await ctx.getStream(streamId);
       doneGetStream?.();
       if (!meta) return errorResponse(404, ErrorCode.STREAM_NOT_FOUND, "stream not found");
-      return handleLongPoll(ctx, streamId, meta, url);
+      return handleLongPoll(ctx, streamId, meta, url, request);
     }
 
     if (live === "ws-internal") {

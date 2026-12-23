@@ -1,7 +1,6 @@
 import type { StreamMeta, StreamStorage, ReadResult } from "../../../storage/stream-do";
 import type { Timing } from "../../shared/timing";
 import type { ProducerInput } from "./shared/producer";
-import type { LongPollQueue } from "./realtime/handlers";
 import type { SseState } from "./realtime/handlers";
 
 // ============================================================================
@@ -34,7 +33,6 @@ export type StreamContext = {
   storage: StreamStorage;
   timing?: Timing;
 
-  longPoll: LongPollQueue;
   sseState: SseState;
   getStream: (streamId: string) => Promise<StreamMeta | null>;
   resolveOffset: (

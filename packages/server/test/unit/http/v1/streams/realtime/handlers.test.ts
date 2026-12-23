@@ -5,7 +5,6 @@ import {
   buildWsControlMessage,
   buildWsDataMessage,
   buildLongPollHeaders,
-  LongPollQueue,
 } from "../../../../../../src/http/v1/streams/realtime/handlers";
 import type { StreamMeta } from "../../../../../../src/storage/stream-do";
 
@@ -36,85 +35,6 @@ const baseMeta = (overrides: Partial<StreamMeta> = {}): StreamMeta => ({
 
 const textPayload = (text: string): ArrayBuffer =>
   new TextEncoder().encode(text).buffer as ArrayBuffer;
-
-// ===========================================================================
-// LongPollQueue
-// ===========================================================================
-
-describe("LongPollQueue", () => {
-  it("waitForData resolves false when notified before timeout", async () => {
-    const q = new LongPollQueue();
-    const promise = q.waitForData(0, "http://x", 5000);
-    q.notify(10);
-    expect(await promise).toBe(false);
-  });
-
-  it("waitForData resolves true on timeout", async () => {
-    const q = new LongPollQueue();
-    const promise = q.waitForData(0, "http://x", 10);
-    expect(await promise).toBe(true);
-  });
-
-  it("notify only resolves waiters whose offset < newTail", async () => {
-    const q = new LongPollQueue();
-    const p1 = q.waitForData(5, "http://a", 10000);
-    const p2 = q.waitForData(50, "http://b", 10000);
-    q.notify(10); // only p1 (offset 5 < 10)
-    expect(await p1).toBe(false);
-    // p2 should still be waiting
-    expect(q.getWaiterCount()).toBe(1);
-    q.notify(100);
-    expect(await p2).toBe(false);
-  });
-
-  it("notifyAll resolves all waiters", async () => {
-    const q = new LongPollQueue();
-    const p1 = q.waitForData(0, "http://a", 10000);
-    const p2 = q.waitForData(50, "http://b", 10000);
-    q.notifyAll();
-    expect(await p1).toBe(false);
-    expect(await p2).toBe(false);
-    expect(q.getWaiterCount()).toBe(0);
-  });
-
-  it("getReadyWaiterUrls returns unique URLs below newTail", async () => {
-    const q = new LongPollQueue();
-    q.waitForData(5, "http://a", 10000);
-    q.waitForData(5, "http://a", 10000); // duplicate URL
-    q.waitForData(8, "http://b", 10000);
-    q.waitForData(50, "http://c", 10000); // above newTail
-
-    const urls = q.getReadyWaiterUrls(10);
-    expect(urls).toHaveLength(2);
-    expect(urls).toContain("http://a");
-    expect(urls).toContain("http://b");
-    q.notifyAll(); // cleanup
-  });
-
-  it("getWaiterCount tracks current waiters", async () => {
-    const q = new LongPollQueue();
-    expect(q.getWaiterCount()).toBe(0);
-    q.waitForData(0, "http://a", 10000);
-    q.waitForData(1, "http://b", 10000);
-    expect(q.getWaiterCount()).toBe(2);
-    q.notifyAll();
-    expect(q.getWaiterCount()).toBe(0);
-  });
-
-  it("notify with stagger resolves first waiter immediately", async () => {
-    const q = new LongPollQueue();
-    const p1 = q.waitForData(0, "http://a", 60000);
-    const p2 = q.waitForData(1, "http://b", 60000);
-
-    q.notify(10, 50); // stagger over 50ms
-
-    // First waiter ("scout") resolved immediately
-    expect(await p1).toBe(false);
-
-    // Second waiter resolved after stagger delay
-    expect(await p2).toBe(false);
-  });
-});
 
 // ===========================================================================
 // buildSseDataEvent

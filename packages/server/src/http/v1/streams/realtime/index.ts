@@ -1,10 +1,10 @@
 export {
-  LongPollQueue,
   handleLongPoll,
+  wakeLongPolls,
+  LONG_POLL_TAG,
   handleWsUpgrade,
   buildSseDataEvent,
   buildSseControlEvent,
-  buildPreCacheResponse,
   broadcastSse,
   broadcastSseControl,
   broadcastWebSocket,
@@ -12,5 +12,11 @@ export {
   closeAllSseClients,
   closeAllWebSockets,
 } from "./handlers";
-export type { SseState, WsDataMessage, WsControlMessage, WsAttachment, Waiter } from "./handlers";
+export type {
+  SseState,
+  WsDataMessage,
+  WsControlMessage,
+  WsAttachment,
+  LongPollWakeMessage,
+} from "./handlers";
 export { generateCursor, generateResponseCursor } from "./cursor";

@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { DurableObject } from "cloudflare:workers";
 import { logError } from "../../../log";
-import { LongPollQueue } from "./realtime/handlers";
+import { LONG_POLL_TAG } from "./realtime/handlers";
 import type { SseState } from "./realtime/handlers";
 import { StreamDoStorage } from "../../../storage/stream-do";
 import type { StreamMeta } from "../../../storage/stream-do";
@@ -31,7 +31,6 @@ type DoAppEnv = {
 
 export class StreamDO extends DurableObject<StreamEnv> {
   private storage: StreamDoStorage;
-  private longPoll = new LongPollQueue();
   private sseState: SseState = { clients: new Map(), nextId: 0 };
   private readPath: ReadPath;
   private rotating = false;
@@ -66,7 +65,6 @@ export class StreamDO extends DurableObject<StreamEnv> {
         state: this.ctx,
         env: this.env,
         storage: this.storage,
-        longPoll: this.longPoll,
         sseState: this.sseState,
         getStream: (sid) => this.getStream(sid),
         resolveOffset: (sid, meta, offsetParam) =>
@@ -120,7 +118,7 @@ export class StreamDO extends DurableObject<StreamEnv> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const live = url.searchParams.get("live");
-    if (live !== "ws-internal") {
+    if (live !== "ws-internal" && live !== "long-poll") {
       return new Response("not found", { status: 404 });
     }
     const parsed = parseStreamPathFromUrl(url.pathname);
@@ -214,6 +212,11 @@ export class StreamDO extends DurableObject<StreamEnv> {
   }
 
   webSocketClose(ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): void {
+    if (this.ctx.getTags(ws).includes(LONG_POLL_TAG)) {
+      // Complete the close handshake, so the socket stops counting as a waiter.
+      ws.close();
+      return;
+    }
     if (this.env.METRICS) {
       try {
         const attachment = ws.deserializeAttachment() as {

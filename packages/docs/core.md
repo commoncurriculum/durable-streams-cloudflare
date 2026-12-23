@@ -221,15 +221,15 @@ If data is immediately available, return it without waiting.
 
 <<< @/../core/src/http/v1/streams/realtime/handlers.ts#docs-long-poll-wait
 
-If no data available, wait up to `LONG_POLL_TIMEOUT_MS` (default 30s). On timeout, return 204.
+If no data available, hand the edge worker a hibernatable WebSocket. It waits up to `LONG_POLL_TIMEOUT_MS` (default 25s) while the DO sleeps, and returns 204 on timeout.
 
 ---
 
-# 4. The Long-Poll Queue
+# 4. Waking Waiters
 
-<<< @/../core/src/http/v1/streams/realtime/handlers.ts#docs-long-poll-queue
+<<< @/../core/src/http/v1/streams/realtime/handlers.ts#docs-long-poll-wake
 
-Waiters register with their current offset. When new data arrives, `notify()` wakes waiters.
+Each socket stores its offset. When new data arrives, `wakeLongPolls()` sends each waiter its response.
 
 ---
 
@@ -238,25 +238,26 @@ Waiters register with their current offset. When new data arrives, `notify()` wa
 ```mermaid
 sequenceDiagram
     participant C as Client
+    participant E as Edge Worker
     participant DO as StreamDO
-    participant Q as LongPollQueue
 
-    C->>DO: GET ?live=long-poll&offset=X
+    C->>E: GET ?live=long-poll&offset=X
+    E->>DO: Same request, as a WebSocket upgrade
     DO->>DO: Check for immediate data
 
     alt Data available
-        DO-->>C: 200 + data
+        DO-->>E: 200 + data
+        E-->>C: 200 + data
     else No data
-        DO->>Q: waitForData(offset, timeout)
+        DO-->>E: 101 (hibernatable WebSocket)
+        Note over DO: Sleeps
 
         alt Writer arrives
             Note over DO: POST /v1/stream/abc
-            DO->>Q: notify(newTailOffset)
-            Q-->>DO: {timedOut: false}
-            DO-->>C: 200 + data
+            DO->>E: Response over the WebSocket
+            E-->>C: 200 + data
         else Timeout
-            Q-->>DO: {timedOut: true}
-            DO-->>C: 204 No Content
+            E-->>C: 204 No Content
         end
     end
 ```
@@ -365,7 +366,7 @@ DELETE cascades through all storage layers: SQLite ops → R2 segments.
 
 When a stream is deleted, both long-poll waiters and SSE clients are notified immediately:
 
-- `longPoll.notifyAll()` wakes all waiting clients
+- `wakeLongPolls()` answers all waiting clients
 - `closeAllSseClients()` cleanly closes SSE connections
 
 ---

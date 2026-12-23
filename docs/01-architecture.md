@@ -29,23 +29,12 @@ A single Cloudflare Worker routes all traffic to a **Durable Object per stream**
 
 ### Deployed Request Path
 
-The diagram above shows the core protocol layer. In production, requests traverse additional infrastructure layers before reaching the edge worker:
+The diagram above shows the core protocol layer. In production, requests pass through the edge worker:
 
 ```
-                    CDN HIT ($0)
-                  ┌────────────────┐
-   Client ──────>│  Cloudflare CDN │──── cached response
-                  │  (PoP edge)    │
-                  └───────┬────────┘
-                          │ CDN MISS
-                          v
-                  ┌────────────────┐
-                  │  Nginx VPS     │     (Ch. 2: why the proxy exists)
-                  │  (reverse      │     (Ch. 7: IPv6 fix, elimination options)
-                  │   proxy)       │
-                  └───────┬────────┘
-                          │
-                          v
+   Client
+     │
+     v
                   ┌──────────────────────────────────────────────────┐
                   │                   Edge Worker                    │
                   │  Auth · CORS · Edge Cache · SSE Bridge · Route  │
@@ -60,7 +49,7 @@ The diagram above shows the core protocol layer. In production, requests travers
                   └──────────────────────────────────────────────────┘
 ```
 
-CDN HITs cost $0 (no Worker execution) -- this is the key cost insight from Chapter 2. The VPS proxy exists because Cloudflare's CDN cannot directly proxy to a `*.workers.dev` domain. Chapter 7 documents the CDN coalescing behavior and potential proxy elimination via Workers Routes.
+Clients reach the Worker directly through a [Custom Domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/). Earlier deployments put Cloudflare's CDN and an nginx proxy in front. Chapter 2 explains why that was removed.
 
 ## Design Decisions
 
@@ -99,8 +88,8 @@ CDN HITs cost $0 (no Worker execution) -- this is the key cost insight from Chap
 
 1. Edge worker routes to DO. DO checks for new data.
 2. If data is available, return immediately.
-3. If at tail, park the request in a `LongPollQueue` with a timeout.
-4. When a write arrives (or timeout fires), resolve the parked request.
+3. If at tail, the DO returns an internal hibernatable WebSocket. The edge worker holds the client's request, and the DO can sleep.
+4. When a write arrives, the DO wakes, sends the finished response over the socket and closes it. If the poll times out first, the edge worker returns 204.
 
 ## Append Flow (POST)
 
@@ -146,7 +135,7 @@ Producer IDs must match `^[a-zA-Z0-9_\-:.]{1,256}$`.
 | `hono.ts` | CORS helpers (`applyCorsHeaders`). Historical name — core does not use Hono for routing. |
 | `handlers/read.ts` | `GET`/`HEAD` — offset resolution, cache headers, ETag, WebSocket upgrade (`?live=ws-internal`) |
 | `handlers/write.ts` | `PUT`/`POST`/`DELETE` — validation, execution, broadcast to all transports |
-| `handlers/realtime.ts` | Long-poll (`LongPollQueue`), SSE (`SseState`), WebSocket bridge (`WsAttachment`), broadcast functions |
+| `handlers/realtime.ts` | Long-poll (`handleLongPoll`, `wakeLongPolls`), SSE (`SseState`), WebSocket bridge (`WsAttachment`), broadcast functions |
 
 ### Stream Logic (`src/stream/`)
 
@@ -298,7 +287,7 @@ type WsAttachment = {
 
 ### Long-Poll
 
-Long-poll requests park at the DO in a `LongPollQueue` with a timeout. 200 responses include `Cache-Control: public, max-age=20`; 204 timeout responses include `Cache-Control: no-store`. DO-level in-flight coalescing and a recent-read cache (100ms TTL, auto-invalidated by `meta.tail_offset`) deduplicate concurrent requests.
+The edge worker holds waiting long-polls, not the DO (`src/http/middleware/long-poll-bridge.ts`). A DO with a pending request can't hibernate and is billed for the whole wait, so the DO only keeps a hibernatable WebSocket per waiting request. 200 responses include `Cache-Control: public, max-age=20`; 204 timeout responses include `Cache-Control: no-store`. DO-level in-flight coalescing and a recent-read cache (100ms TTL, auto-invalidated by `meta.tail_offset`) deduplicate concurrent requests.
 
 ### DO Hibernation
 

@@ -5,7 +5,7 @@ export const SSE_RECONNECT_MS = 55_000;
 /**
  * How long an idle long-poll waits before returning 204. Every 204 costs the
  * client another billed request that no cache can absorb, so longer is cheaper.
- * Must stay below the read timeout of any proxy in front (nginx uses 30s).
+ * Must stay below the read timeout of any proxy you put in front.
  * Override with the LONG_POLL_TIMEOUT_MS variable.
  */
 export const LONG_POLL_TIMEOUT_MS_DEFAULT = 25_000;

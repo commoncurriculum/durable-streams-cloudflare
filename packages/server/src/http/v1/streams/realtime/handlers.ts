@@ -15,7 +15,7 @@ import { generateResponseCursor } from "./cursor";
 import { base64Encode } from "../shared/encoding";
 import {
   LONG_POLL_CACHE_SECONDS,
-  LONG_POLL_TIMEOUT_MS_DEFAULT,
+  LONGPOLL_STAGGER_MS,
   MAX_CHUNK_BYTES,
   SSE_BROADCAST_BATCH_SIZE,
 } from "../../../shared/limits";
@@ -72,107 +72,30 @@ export type SseState = {
 };
 
 // ============================================================================
-// LongPollQueue
+// Long-Poll Types (Internal WS Bridge)
 // ============================================================================
 
-export type Waiter = {
-  offset: number;
-  url: string;
-  resolve: (result: { timedOut: boolean }) => void;
-  timer: number;
-};
-
-// #region docs-long-poll-queue
+/** Tags the sockets that hold waiting long-polls, apart from SSE sockets. */
+export const LONG_POLL_TAG = "long-poll";
 export const MAX_LONG_POLL_WAITERS = 10_000;
 
-export class LongPollQueue {
-  private waiters: Waiter[] = [];
+export type LongPollAttachment = {
+  offset: number;
+  cursor: string | null;
+  cacheControl: string;
+};
 
-  async waitForData(offset: number, url: string, timeoutMs: number): Promise<boolean> {
-    if (this.waiters.length >= MAX_LONG_POLL_WAITERS) {
-      // Reject new waiters when at capacity — caller sees "timed out" (re-fetches)
-      return true;
-    }
-
-    return await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.waiters = this.waiters.filter((w) => w.timer !== timer);
-        resolve(true);
-      }, timeoutMs) as unknown as number;
-
-      const waiter: Waiter = {
-        offset,
-        url,
-        timer,
-        resolve: (result) => resolve(result.timedOut),
-      };
-
-      this.waiters.push(waiter);
-    });
-  }
-
-  notify(newTail: number, staggerMs = 0): void {
-    // Single-pass partition: split into ready vs remaining
-    const ready: Waiter[] = [];
-    const remaining: Waiter[] = [];
-    for (const w of this.waiters) {
-      if (newTail > w.offset) {
-        ready.push(w);
-      } else {
-        remaining.push(w);
-      }
-    }
-    this.waiters = remaining;
-
-    if (staggerMs <= 0 || ready.length <= 1) {
-      for (const waiter of ready) {
-        clearTimeout(waiter.timer);
-        waiter.resolve({ timedOut: false });
-      }
-      return;
-    }
-
-    // Resolve first waiter immediately (the "scout") so its Worker
-    // caches the response before the rest reconnect.
-    clearTimeout(ready[0].timer);
-    ready[0].resolve({ timedOut: false });
-
-    // Spread remaining over [0, staggerMs] random window.
-    for (let i = 1; i < ready.length; i++) {
-      const delay = Math.random() * staggerMs;
-      setTimeout(() => {
-        clearTimeout(ready[i].timer);
-        ready[i].resolve({ timedOut: false });
-      }, delay);
-    }
-  }
-
-  notifyAll(): void {
-    const current = this.waiters;
-    this.waiters = [];
-    for (const waiter of current) {
-      clearTimeout(waiter.timer);
-      waiter.resolve({ timedOut: false });
-    }
-  }
-
-  /**
-   * Return unique URLs of waiters that would be resolved by a new tail offset.
-   * Used by the write handler to pre-cache responses before resolving waiters.
-   */
-  getReadyWaiterUrls(newTail: number): string[] {
-    const urls = new Set<string>();
-    for (const w of this.waiters) {
-      if (newTail > w.offset) urls.add(w.url);
-    }
-    return [...urls];
-  }
-
-  getWaiterCount(): number {
-    return this.waiters.length;
-  }
-}
-// #endregion docs-long-poll-queue
+/**
+ * First frame sent to a waiting edge worker. When `hasBody` is set, one binary
+ * frame with the response body follows.
+ */
+export type LongPollWakeMessage = {
+  status: number;
+  headers: [string, string][];
+  hasBody: boolean;
+  /** How long the edge worker holds the response, to spread out reconnects. */
+  delayMs: number;
+};
 
 const textEncoder = new TextEncoder();
 
@@ -262,55 +185,51 @@ export function buildLongPollHeaders(params: {
 }
 
 // ============================================================================
-// Long-Poll Pre-Cache (for write-time cache warming)
+// Long-Poll Handler
 // ============================================================================
 
-/**
- * Build a cacheable long-poll response for the given offset/cursor.
- * Used by the write handler to pre-populate caches.default BEFORE
- * resolving long-poll waiters, so edge Workers in the same colo find
- * the entry on their next cache check.
- *
- * Returns null if no data is available at the offset.
- */
-export async function buildPreCacheResponse(
+/** Read from `offset` and build the 200, or a 204 when there is nothing new. */
+async function readLongPollResponse(
   ctx: StreamContext,
   streamId: string,
   meta: StreamMeta,
-  offset: number,
-  cursor: string | null,
-): Promise<Response | null> {
-  const read = await ctx.readFromOffset(streamId, meta, offset, MAX_CHUNK_BYTES);
-  if (read.error || !read.hasData) return null;
+  waiter: LongPollAttachment,
+): Promise<Response> {
+  const read = await ctx.readFromOffset(streamId, meta, waiter.offset, MAX_CHUNK_BYTES);
+  if (read.error) return read.error;
 
   const headers = buildLongPollHeaders({
     meta,
     nextOffsetHeader: await ctx.encodeOffset(streamId, meta, read.nextOffset),
     upToDate: read.upToDate,
     closedAtTail: read.closedAtTail,
-    cursor: generateResponseCursor(cursor),
+    cursor: generateResponseCursor(waiter.cursor),
     writeTimestamp: read.writeTimestamp,
   });
-  headers.set("Cache-Control", `public, max-age=${LONG_POLL_CACHE_SECONDS}`);
-  headers.set("ETag", buildEtag(streamId, offset, read.nextOffset, read.closedAtTail));
+
+  if (!read.hasData) {
+    headers.set("Cache-Control", "no-store");
+    return new Response(null, { status: 204, headers });
+  }
+
+  headers.set("Cache-Control", waiter.cacheControl);
+  headers.set("ETag", buildEtag(streamId, waiter.offset, read.nextOffset, read.closedAtTail));
   return new Response(read.body, { status: 200, headers });
 }
 
-// ============================================================================
-// Long-Poll Handler
-// ============================================================================
-
+/**
+ * Answer a long-poll straight away when there is something to say. Otherwise
+ * accept a hibernatable WebSocket and return 101, so the edge worker holds the
+ * client's request while this Durable Object sleeps. Waiting in here instead
+ * would keep the object awake, and billed, for the whole poll.
+ */
 // #region docs-long-poll-setup
-function longPollTimeoutMs(raw: string | undefined): number {
-  const parsed = raw ? Number.parseInt(raw, 10) : NaN;
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : LONG_POLL_TIMEOUT_MS_DEFAULT;
-}
-
 export async function handleLongPoll(
   ctx: StreamContext,
   streamId: string,
   meta: StreamMeta,
   url: URL,
+  request: Request,
 ): Promise<Response> {
   const offsetParam = url.searchParams.get("offset");
   if (!offsetParam) return errorResponse(400, ErrorCode.OFFSET_REQUIRED, "offset is required");
@@ -343,72 +262,86 @@ export async function handleLongPoll(
   // #endregion docs-long-poll-setup
 
   // #region docs-long-poll-immediate
-  const initialRead = await ctx.readFromOffset(streamId, meta, offset, MAX_CHUNK_BYTES);
-  if (initialRead.error) return initialRead.error;
-
-  if (initialRead.hasData) {
-    const headers = buildLongPollHeaders({
-      meta,
-      nextOffsetHeader: await ctx.encodeOffset(streamId, meta, initialRead.nextOffset),
-      upToDate: initialRead.upToDate,
-      closedAtTail: initialRead.closedAtTail,
-      cursor: generateResponseCursor(url.searchParams.get("cursor")),
-      writeTimestamp: initialRead.writeTimestamp,
-    });
-    headers.set("Cache-Control", cacheControl);
-    headers.set(
-      "ETag",
-      buildEtag(streamId, offset, initialRead.nextOffset, initialRead.closedAtTail),
-    );
-    return new Response(initialRead.body, { status: 200, headers });
-  }
+  const waiter: LongPollAttachment = {
+    offset,
+    cursor: url.searchParams.get("cursor"),
+    cacheControl,
+  };
+  const immediate = await readLongPollResponse(ctx, streamId, meta, waiter);
+  if (immediate.status !== 204) return immediate;
   // #endregion docs-long-poll-immediate
 
   // #region docs-long-poll-wait
-  const doneWait = ctx.timing?.start("longpoll.wait");
-  const timedOut = await ctx.longPoll.waitForData(
-    offset,
-    url.toString(),
-    longPollTimeoutMs(ctx.env.LONG_POLL_TIMEOUT_MS),
-  );
-  doneWait?.();
+  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+    return errorResponse(426, ErrorCode.WEBSOCKET_UPGRADE_REQUIRED, "WebSocket upgrade required");
+  }
+  // At capacity: answer now and let the client poll again.
+  if (ctx.getWebSockets(LONG_POLL_TAG).length >= MAX_LONG_POLL_WAITERS) return immediate;
+
+  const pair = new WebSocketPair();
+  const [client, server] = [pair[0], pair[1]];
+  ctx.state.acceptWebSocket(server, [LONG_POLL_TAG]);
+  server.serializeAttachment(waiter);
+
+  // A write may have landed between the read above and accepting the socket.
+  // Any later write finds the socket and wakes it.
   const current = await ctx.getStream(streamId);
-  if (!current) return errorResponse(404, ErrorCode.STREAM_NOT_FOUND, "stream not found");
-
-  if (timedOut) {
-    const headers = buildLongPollHeaders({
-      meta: current,
-      nextOffsetHeader: await ctx.encodeTailOffset(streamId, current),
-      upToDate: true,
-      closedAtTail: current.closed === 1 && current.tail_offset === offset,
-      cursor: generateResponseCursor(url.searchParams.get("cursor")),
-    });
-    headers.set("Cache-Control", "no-store");
-    return new Response(null, { status: 204, headers });
+  if (!current || current.tail_offset > offset || current.closed === 1) {
+    server.serializeAttachment(null);
+    server.close(1000, "answered");
+    if (!current) return errorResponse(404, ErrorCode.STREAM_NOT_FOUND, "stream not found");
+    return readLongPollResponse(ctx, streamId, current, waiter);
   }
 
-  const read = await ctx.readFromOffset(streamId, current, offset, MAX_CHUNK_BYTES);
-  if (read.error) return read.error;
-
-  const headers = buildLongPollHeaders({
-    meta: current,
-    nextOffsetHeader: await ctx.encodeOffset(streamId, current, read.nextOffset),
-    upToDate: read.upToDate,
-    closedAtTail: read.closedAtTail,
-    cursor: generateResponseCursor(url.searchParams.get("cursor")),
-    writeTimestamp: read.writeTimestamp,
-  });
-
-  if (!read.hasData) {
-    headers.set("Cache-Control", "no-store");
-    return new Response(null, { status: 204, headers });
-  }
-
-  headers.set("Cache-Control", cacheControl);
-  headers.set("ETag", buildEtag(streamId, offset, read.nextOffset, read.closedAtTail));
-  return new Response(read.body, { status: 200, headers });
+  // The edge worker answers with these headers if the poll times out.
+  return new Response(null, { status: 101, webSocket: client, headers: immediate.headers });
 }
 // #endregion docs-long-poll-wait
+
+/**
+ * Answer every waiting long-poll that a write, close or delete affects. The
+ * edge worker applies the delay, so no timer keeps this object awake. The first
+ * waiter gets none, so its response is cached before the others reconnect.
+ */
+// #region docs-long-poll-wake
+export async function wakeLongPolls(ctx: StreamContext, streamId: string): Promise<void> {
+  const sockets = ctx.getWebSockets(LONG_POLL_TAG);
+  if (sockets.length === 0) return;
+
+  const meta = await ctx.getStream(streamId);
+  let woken = 0;
+  for (const ws of sockets) {
+    try {
+      const waiter = ws.deserializeAttachment() as LongPollAttachment | null;
+      if (!waiter) continue; // already answered
+      if (meta && meta.tail_offset <= waiter.offset && meta.closed !== 1) continue;
+
+      const response = meta
+        ? await readLongPollResponse(ctx, streamId, meta, waiter)
+        : errorResponse(404, ErrorCode.STREAM_NOT_FOUND, "stream not found");
+      const body = await response.arrayBuffer();
+      const message: LongPollWakeMessage = {
+        status: response.status,
+        headers: [...response.headers],
+        hasBody: body.byteLength > 0,
+        delayMs: woken === 0 ? 0 : Math.random() * LONGPOLL_STAGGER_MS,
+      };
+      ws.serializeAttachment(null);
+      ws.send(JSON.stringify(message));
+      if (message.hasBody) ws.send(body);
+      ws.close(1000, "answered");
+      woken += 1;
+    } catch (e) {
+      logWarn({ streamId, component: "long-poll-wake" }, "failed to wake long-poll", e);
+      try {
+        ws.close(1011, "wake error");
+      } catch {
+        /* already closed */
+      }
+    }
+  }
+}
+// #endregion docs-long-poll-wake
 
 // ============================================================================
 // SSE Broadcast

@@ -14,6 +14,7 @@ import { corsMiddleware } from "./middleware/cors";
 import { authenticationMiddleware } from "./middleware/authentication";
 import { authorizationMiddleware } from "./middleware/authorization";
 import { timingMiddleware, createTimer } from "./middleware/timing";
+import { bridgeLongPollViaWebSocket, longPollTimeoutMs } from "./middleware/long-poll-bridge";
 import { createEdgeCacheMiddleware } from "./middleware/edge-cache";
 import { bodySizeLimit } from "./middleware/body-size";
 import { rejectEmptyQueryParams } from "./middleware/query-validation";
@@ -302,7 +303,11 @@ export function createStreamWorker<E extends BaseEnv = BaseEnv>(): ExportedHandl
     const doKey = c.get("streamPath");
     const stub = c.env.STREAMS.getByName(doKey);
     const doneOrigin = createTimer(c, "edge.origin");
-    const response = await stub.routeStreamRequest(doKey, c.req.raw);
+    const url = new URL(c.req.url);
+    const isLongPoll = c.req.method === "GET" && url.searchParams.get("live") === "long-poll";
+    const response = isLongPoll
+      ? await bridgeLongPollViaWebSocket(stub, url, longPollTimeoutMs(c.env.LONG_POLL_TIMEOUT_MS))
+      : await stub.routeStreamRequest(doKey, c.req.raw);
     doneOrigin();
     return response;
   };

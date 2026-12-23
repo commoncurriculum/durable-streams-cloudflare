@@ -30,7 +30,8 @@ At $12.50/M GB-seconds with 128 MB per DO:
 | Transport | DO State | Hourly Cost | Monthly (24/7) |
 |-----------|----------|-------------|----------------|
 | **SSE (direct to DO)** | Always awake | $5.79 | ~$4,170 |
-| **Long-Poll** | Awake while any poll waits (25s by default) | $5.96 | ~$4,290 |
+| **Long-Poll (waiting inside the DO)** | Awake while any poll waits | $5.96 | ~$4,290 |
+| **Long-Poll (waiting at the edge, current)** | Sleeps between writes and polls | Mostly requests, see below | Mostly requests |
 | **WebSocket + Hibernation** | Sleeps between writes | $0.06 | ~$43 |
 
 WebSocket Hibernation is **~100x cheaper** because the DO only bills for the milliseconds of actual request processing (~10ms per write). Hibernation-eligible DOs are not billed even before the runtime has actually hibernated them.
@@ -50,6 +51,15 @@ Client <── SSE ──── Edge Worker <── WebSocket (Hibernation API) 
 - DO uses the Hibernation API — billing stops instantly when no active requests remain
 - Write arrives → DO wakes for ~10ms → broadcasts WS message → sleeps
 - **~100x cost reduction** vs SSE directly to DO
+
+Long-poll uses the same bridge: the edge worker holds the client's request, and the DO keeps only a hibernatable WebSocket. What remains is one Worker request and one DO request per poll. At list prices, 1,000 readers polling 8 hours a day, 22 days a month, each on their own stream:
+
+| Stream | Polls per month | Worker + DO requests |
+|--------|-----------------|----------------------|
+| Quiet (25s idle polls) | 25M | about $10 |
+| 1 write per second | 634M | about $285 |
+
+These are estimates, not measurements. A busy stream stays expensive because every write ends every reader's poll. SSE avoids that.
 
 ## Worker Request Cost Dominance
 
@@ -97,21 +107,23 @@ The 650x cost reduction from $11,700 to $18 comes from two insights stacked toge
 1. **WebSocket Hibernation** eliminates DO duration billing (~100x cheaper)
 2. **CDN request collapsing** eliminates Worker execution for HITs (~100x cheaper again)
 
-## Why the VPS Proxy Exists
+## Why the VPS Proxy Was Removed
 
-Cloudflare CDN cannot proxy directly to a Cloudflare Worker — you can't point a CDN-proxied CNAME at a `*.workers.dev` domain. The VPS (nginx on a $6/month DigitalOcean droplet or free Oracle Cloud VM) exists solely to bridge this gap:
+Cloudflare runs a Worker before its CDN cache, so CDN HITs are free only when the hostname's origin isn't a Worker. Earlier deployments used an nginx proxy as that origin:
 
 ```
-Client → Cloudflare CDN (ds-stream.commonplanner.com) → nginx (VPS) → Cloudflare Worker → DO
+Client → Cloudflare CDN → nginx (VPS) → Cloudflare Worker → DO
 ```
 
-See Chapter 7 (CDN MISS Investigation) for a discussion of potentially eliminating this proxy via Workers Routes or Custom Domains.
+The proxy only paid off when many readers long-polled the same busy stream, so that they shared cached responses. The expected use is 1 to 10 readers per stream. Idle polls end in an uncacheable 204, so it never helped quiet streams either. The CDN figures in this chapter describe the old setup.
+
+If a deployment does have hundreds of long-poll readers on one busy stream, use SSE for it, or put a proxy that isn't a Worker in front.
 
 ## CDN Alternative Comparison
 
 | Option | Monthly Cost (10K readers) | Notes |
 |--------|---------------------------|-------|
-| **Cloudflare CDN + $6 VPS** | **$18** | Current. CDN HITs = $0 |
+| **Cloudflare CDN + $6 VPS** | **$18** | Used until December 2026. CDN HITs = $0 |
 | Oracle Cloud Free + CF CDN | $8 | Free VM, same architecture |
 | Bunny CDN | ~$67 | Bandwidth-based pricing, no per-request charges |
 | Cloudflare Enterprise | $5,078+ | No VPS needed, but $5K+ plan cost |

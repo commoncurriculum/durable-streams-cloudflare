@@ -67,4 +67,3 @@ These packages have their own READMEs and are not covered in the design chapters
 | `packages/cli/` | Setup wizard for new projects — scaffolds Cloudflare resources (R2 buckets, KV namespaces) and deploys workers. |
 | `packages/admin-core/` | Admin dashboard for the core worker (TanStack Start app). Uses core's RPC interface via service bindings. |
 | `packages/admin-subscription/` | Admin dashboard for the subscription worker (TanStack Start app). Uses subscription's RPC interface via service bindings. |
-| `packages/proxy/` | Nginx reverse proxy configuration for CDN routing. See Chapter 2 (why the proxy exists) and Chapter 7 (IPv6 fix, elimination options). |
