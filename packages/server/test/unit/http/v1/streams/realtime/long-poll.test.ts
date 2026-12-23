@@ -125,6 +125,21 @@ describe("long-poll waiting", () => {
     }
   });
 
+  it("releases the socket once a write has answered the poll", async () => {
+    const tail = await createStream("s", "hello");
+    const poll = request(`s?offset=${tail}&live=long-poll`);
+    await waitForSockets("s", 1);
+
+    await request("s", { method: "POST", body: "world" });
+    expect((await poll).status).toBe(200);
+    // Counts closing sockets too: a half-closed one would use up capacity.
+    await expect
+      .poll(() =>
+        runInDurableObject(stub("s"), (_i, state) => state.getWebSockets("long-poll").length),
+      )
+      .toBe(0);
+  });
+
   it("delivers binary bytes unchanged", async () => {
     const tail = await createStream("s");
     const poll = request(`s?offset=${tail}&live=long-poll`);

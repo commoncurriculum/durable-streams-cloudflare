@@ -65,7 +65,12 @@ export async function bridgeLongPollViaWebSocket(
 
     // Closed without an answer, for example by a deploy. The client polls again
     // from the same offset, so nothing is lost.
-    ws.addEventListener("close", () => settle(noNewData()));
+    ws.addEventListener("close", () => {
+      // Our compatibility date doesn't reply to Close frames automatically. A
+      // half-closed socket would keep counting towards the waiter limit.
+      ws.close();
+      settle(noNewData());
+    });
     ws.addEventListener("error", () => settle(noNewData()));
 
     ws.accept();
