@@ -1,3 +1,4 @@
+import { PROJECT_CONFIG_CACHE_MS } from "../shared/limits";
 import { type } from "arktype";
 import { verify } from "hono/jwt";
 import type { ProjectEntry } from "../../storage/registry";
@@ -51,6 +52,31 @@ export async function lookupProjectConfig(
   return {
     signingSecrets: entry.signingSecrets,
     corsOrigins: entry.corsOrigins,
+  };
+}
+
+const MAX_REMEMBERED_PROJECTS = 1_000;
+
+/**
+ * A `lookupProjectConfig` that remembers what it finds for
+ * PROJECT_CONFIG_CACHE_MS. Missing projects are not remembered, so a new
+ * project works as soon as KV has it.
+ */
+export function createProjectConfigLookup(): typeof lookupProjectConfig {
+  const remembered = new Map<string, { config: ProjectConfig; expiresAt: number }>();
+
+  return async (kv, projectId) => {
+    const hit = remembered.get(projectId);
+    if (hit && Date.now() < hit.expiresAt) return hit.config;
+
+    const config = await lookupProjectConfig(kv, projectId);
+    if (config) {
+      if (remembered.size >= MAX_REMEMBERED_PROJECTS) remembered.clear();
+      remembered.set(projectId, { config, expiresAt: Date.now() + PROJECT_CONFIG_CACHE_MS });
+    } else {
+      remembered.delete(projectId);
+    }
+    return config;
   };
 }
 

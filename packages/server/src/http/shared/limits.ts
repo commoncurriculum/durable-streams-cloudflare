@@ -2,8 +2,19 @@ export const MAX_CHUNK_BYTES = 256 * 1024;
 export const MAX_APPEND_BYTES = 8 * 1024 * 1024;
 export const OFFSET_WIDTH = 16;
 export const SSE_RECONNECT_MS = 55_000;
-export const LONG_POLL_TIMEOUT_MS = 4_000;
+/**
+ * How long an idle long-poll waits before returning 204. Every 204 costs the
+ * client another billed request that no cache can absorb, so longer is cheaper.
+ * Must stay below the read timeout of any proxy in front (nginx uses 30s).
+ * Override with the LONG_POLL_TIMEOUT_MS variable.
+ */
+export const LONG_POLL_TIMEOUT_MS_DEFAULT = 25_000;
 export const LONG_POLL_CACHE_SECONDS = 20;
+/**
+ * How long an isolate reuses a project's config for stream reads, to save a KV
+ * read per request. A removed signing key keeps working for this much longer.
+ */
+export const PROJECT_CONFIG_CACHE_MS = 10_000;
 /**
  * When a write wakes long-poll waiters, spread their resolution over a
  * random [0, STAGGER_MS] window instead of resolving all at once.  This

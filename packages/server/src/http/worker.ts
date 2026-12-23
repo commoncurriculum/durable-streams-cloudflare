@@ -1,6 +1,5 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { createStreamWorker } from "./router";
-import { CachedStreamReader } from "./workers-cache";
 import { StreamDO } from "./v1/streams";
 import { StreamSubscribersDO, EstuaryDO } from "./v1/estuary";
 import type { BaseEnv } from "./router";
@@ -26,13 +25,6 @@ export default class ServerWorker extends WorkerEntrypoint<BaseEnv> {
   }
 }
 
-export {
-  ServerWorker,
-  CachedStreamReader,
-  StreamDO,
-  StreamSubscribersDO,
-  EstuaryDO,
-  createStreamWorker,
-};
+export { ServerWorker, StreamDO, StreamSubscribersDO, EstuaryDO, createStreamWorker };
 export type { BaseEnv } from "./router";
 export type { ProjectEntry, StreamEntry } from "../storage/registry";

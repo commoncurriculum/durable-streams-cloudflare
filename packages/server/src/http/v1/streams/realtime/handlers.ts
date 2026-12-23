@@ -15,7 +15,7 @@ import { generateResponseCursor } from "./cursor";
 import { base64Encode } from "../shared/encoding";
 import {
   LONG_POLL_CACHE_SECONDS,
-  LONG_POLL_TIMEOUT_MS,
+  LONG_POLL_TIMEOUT_MS_DEFAULT,
   MAX_CHUNK_BYTES,
   SSE_BROADCAST_BATCH_SIZE,
 } from "../../../shared/limits";
@@ -301,6 +301,11 @@ export async function buildPreCacheResponse(
 // ============================================================================
 
 // #region docs-long-poll-setup
+function longPollTimeoutMs(raw: string | undefined): number {
+  const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : LONG_POLL_TIMEOUT_MS_DEFAULT;
+}
+
 export async function handleLongPoll(
   ctx: StreamContext,
   streamId: string,
@@ -361,7 +366,11 @@ export async function handleLongPoll(
 
   // #region docs-long-poll-wait
   const doneWait = ctx.timing?.start("longpoll.wait");
-  const timedOut = await ctx.longPoll.waitForData(offset, url.toString(), LONG_POLL_TIMEOUT_MS);
+  const timedOut = await ctx.longPoll.waitForData(
+    offset,
+    url.toString(),
+    longPollTimeoutMs(ctx.env.LONG_POLL_TIMEOUT_MS),
+  );
   doneWait?.();
   const current = await ctx.getStream(streamId);
   if (!current) return errorResponse(404, ErrorCode.STREAM_NOT_FOUND, "stream not found");

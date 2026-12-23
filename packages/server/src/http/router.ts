@@ -9,7 +9,7 @@ import type { ProjectConfig, ProjectJwtClaims } from "./middleware/authenticatio
 import type { StreamSubscribersDO, EstuaryDO, FanoutQueueMessage } from "./v1/estuary";
 
 // Middleware
-import { pathParsingMiddleware } from "./middleware/path-parsing";
+import { createPathParsingMiddleware } from "./middleware/path-parsing";
 import { corsMiddleware } from "./middleware/cors";
 import { authenticationMiddleware } from "./middleware/authentication";
 import { authorizationMiddleware } from "./middleware/authorization";
@@ -17,7 +17,6 @@ import { timingMiddleware, createTimer } from "./middleware/timing";
 import { createEdgeCacheMiddleware } from "./middleware/edge-cache";
 import { bodySizeLimit } from "./middleware/body-size";
 import { rejectEmptyQueryParams } from "./middleware/query-validation";
-import { readThroughWorkersCache } from "./workers-cache";
 
 // Limits
 import { MAX_APPEND_BYTES } from "./shared/limits";
@@ -110,8 +109,7 @@ export function createStreamWorker<E extends BaseEnv = BaseEnv>(): ExportedHandl
       streamId: string | null;
       streamPath: string | null;
       corsOrigin: string | null;
-      streamMeta: StreamMeta | null;
-      useWorkersCache: boolean;
+      loadStreamMeta: () => Promise<StreamMeta | null>;
     };
   };
 
@@ -123,7 +121,7 @@ export function createStreamWorker<E extends BaseEnv = BaseEnv>(): ExportedHandl
 
   // #region docs-request-arrives
   // Global middleware
-  app.use("*", pathParsingMiddleware);
+  app.use("*", createPathParsingMiddleware());
   app.use("*", corsMiddleware);
   app.use("*", authenticationMiddleware);
 
@@ -304,8 +302,7 @@ export function createStreamWorker<E extends BaseEnv = BaseEnv>(): ExportedHandl
     const doKey = c.get("streamPath");
     const stub = c.env.STREAMS.getByName(doKey);
     const doneOrigin = createTimer(c, "edge.origin");
-    const cached = c.get("useWorkersCache") ? await readThroughWorkersCache(c.req.raw) : null;
-    const response = cached ?? (await stub.routeStreamRequest(doKey, c.req.raw));
+    const response = await stub.routeStreamRequest(doKey, c.req.raw);
     doneOrigin();
     return response;
   };

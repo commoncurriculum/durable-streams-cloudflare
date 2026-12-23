@@ -31,7 +31,7 @@ The DO handler (`packages/core/src/http/handlers/realtime.ts`, `handleLongPoll`)
 
 1. Reads data at the requested offset
 2. If data exists immediately, returns **200** with the data
-3. If no data exists (client is at the tail), queues the client in `LongPollQueue` and waits up to 4 seconds (`LONG_POLL_TIMEOUT_MS`)
+3. If no data exists (client is at the tail), queues the client in `LongPollQueue` and waits up to 25 seconds (`LONG_POLL_TIMEOUT_MS`)
 4. If data arrives during the wait, returns **200** with the data
 5. If the wait times out with no data, returns **204** (no content)
 
@@ -75,7 +75,7 @@ This collapses 1M requests per long-poll cycle into **1 DO hit**. The cursor rot
 | `packages/core/src/stream/read/path.ts` | DO-level read coalescing (in-flight dedup + 100ms cache) |
 | `packages/core/src/protocol/expiry.ts` | `cacheControlFor()` — sets Cache-Control per stream TTL state |
 | `packages/core/src/protocol/etag.ts` | `buildEtag()` — ETag format |
-| `packages/core/src/protocol/limits.ts` | `LONG_POLL_TIMEOUT_MS` (4s), `LONG_POLL_CACHE_SECONDS` (20) |
+| `packages/core/src/protocol/limits.ts` | `LONG_POLL_TIMEOUT_MS_DEFAULT` (25s), `LONG_POLL_CACHE_SECONDS` (20) |
 | `packages/core/src/protocol/headers.ts` | `HEADER_STREAM_UP_TO_DATE` constant ("Stream-Up-To-Date") |
 
 ### Edge Cache Flow

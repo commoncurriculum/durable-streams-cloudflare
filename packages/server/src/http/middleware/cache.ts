@@ -1,3 +1,4 @@
+import { logWarn } from "../../log";
 import { HEADER_STREAM_READER_KEY, HEADER_STREAM_UP_TO_DATE } from "../shared/headers";
 import { Timing, attachTiming } from "../shared/timing";
 import { applyCorsHeaders } from "./cors";
@@ -53,38 +54,41 @@ export async function lookupEdgeCache(
 }
 
 /**
- * Whether a 200 read may be stored in a cache shared between clients.
+ * Store a cacheable 200 response in the edge cache. Returns true if stored.
  *
- * Mid-stream reads (immutable data) and long-poll reads (cursor rotation
- * prevents stale loops, enables request collapsing) may. Plain GET at-tail
- * responses may NOT — data can change as appends arrive, and caching them
- * breaks read-after-write consistency.
+ * Caches mid-stream reads (immutable data) and long-poll reads (cursor rotation
+ * prevents stale loops, enables request collapsing). Plain GET at-tail responses
+ * are NOT cached — data can change as appends arrive, and caching them breaks
+ * read-after-write consistency.
  */
-export function isSharedCacheable(response: Response, isLongPoll: boolean): boolean {
-  const cc = response.headers.get("Cache-Control") ?? "";
-  const atTail = response.headers.get(HEADER_STREAM_UP_TO_DATE) === "true";
-  return !cc.includes("no-store") && (!atTail || isLongPoll);
-}
-
-/** Store a cacheable 200 response in the edge cache. Returns true if stored. */
-export function storeInEdgeCache(
+export async function storeInEdgeCache(
   waitUntil: (p: Promise<unknown>) => void,
   cacheUrl: string,
   isLongPoll: boolean,
-  streamMeta: StreamMeta | null,
+  loadStreamMeta: () => Promise<StreamMeta | null>,
   url: URL,
   wrapped: Response,
-): boolean {
+): Promise<boolean> {
+  const cc = wrapped.headers.get("Cache-Control") ?? "";
+  const atTail = wrapped.headers.get(HEADER_STREAM_UP_TO_DATE) === "true";
+  if (cc.includes("no-store") || (atTail && !isLongPoll)) return false;
+
   // Don't cache responses at bare URLs for streams with a reader key.
   // Without this guard, an authenticated client without ?rk would populate
   // a cache entry at a guessable URL that anyone could then hit.
-  const hasReaderKey = streamMeta?.readerKey;
-  const urlHasRk = url.searchParams.has("rk");
-  if (isSharedCacheable(wrapped, isLongPoll) && !(hasReaderKey && !urlHasRk)) {
-    waitUntil(caches.default.put(cacheUrl, wrapped.clone()));
-    return true;
+  if (!url.searchParams.has("rk")) {
+    try {
+      if ((await loadStreamMeta())?.readerKey) return false;
+    } catch (e) {
+      // Still serve the read. Skipping the store is safe, throwing is not:
+      // coalesced waiters would never be resolved.
+      logWarn({ cacheUrl, component: "edge-cache" }, "stream metadata lookup failed", e);
+      return false;
+    }
   }
-  return false;
+
+  waitUntil(caches.default.put(cacheUrl, wrapped.clone()));
+  return true;
 }
 
 /**

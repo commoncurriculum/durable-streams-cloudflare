@@ -86,10 +86,6 @@ export function createEdgeCacheMiddleware(inFlight: Map<string, Promise<InFlight
       );
     }
 
-    // By now the request is authorized, so a miss may be answered from the
-    // shared Workers Cache. Client-requested bypasses go straight to the DO.
-    c.set("useWorkersCache", cacheStatus === "MISS");
-
     try {
       await next();
     } catch (err) {
@@ -125,14 +121,13 @@ export function createEdgeCacheMiddleware(inFlight: Map<string, Promise<InFlight
     }
 
     // Store cacheable 200 responses in edge cache
-    const streamMeta = c.get("streamMeta");
     let storedInCache = false;
     if (cacheable && c.res.status === 200 && cacheUrl) {
-      storedInCache = storeInEdgeCache(
+      storedInCache = await storeInEdgeCache(
         (p: Promise<unknown>) => c.executionCtx.waitUntil(p),
         cacheUrl,
         isLongPoll,
-        streamMeta,
+        c.get("loadStreamMeta"),
         url,
         c.res,
       );

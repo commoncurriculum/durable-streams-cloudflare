@@ -55,6 +55,8 @@ max_batch_timeout = 1
 max_retries = 3
 
 [vars]
+# Short idle polls keep the suites fast (default: 25000)
+LONG_POLL_TIMEOUT_MS = "4000"
 # SEGMENT_MAX_MESSAGES = "1000"
 # SEGMENT_MAX_BYTES = "4194304"
 # Low threshold so tests with 2+ subscribers trigger the queue path

@@ -16,6 +16,7 @@ export type StreamEnv = {
   SEGMENT_MAX_MESSAGES?: string;
   SEGMENT_MAX_BYTES?: string;
   MAX_SSE_CLIENTS?: string;
+  LONG_POLL_TIMEOUT_MS?: string;
   DO_STORAGE_QUOTA_BYTES?: string;
   METRICS?: AnalyticsEngineDataset;
   REGISTRY?: KVNamespace;

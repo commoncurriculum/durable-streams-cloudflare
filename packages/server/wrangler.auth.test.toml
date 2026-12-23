@@ -25,6 +25,8 @@ id = "registry"
 preview_id = "registry"
 
 [vars]
+# Short idle polls keep the suites fast (default: 25000)
+LONG_POLL_TIMEOUT_MS = "4000"
 # SEGMENT_MAX_MESSAGES = "1000"
 # SEGMENT_MAX_BYTES = "4194304"
 

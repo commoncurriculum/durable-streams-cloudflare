@@ -6,13 +6,13 @@ Implements the [Durable Streams](https://github.com/electric-sql/durable-streams
 
 ## Why
 
-Cloudflare has all the primitives for real-time streaming — Durable Objects for sequencing, SQLite for durable writes, R2 for cold storage, WebSockets for push — but wiring them together correctly is hard. The billing model punishes you if you get it wrong: a naive SSE implementation costs **$4,000/month** for 1,000 connections. DO hibernation and request collapsing bring that down by orders of magnitude (see the [cost analysis](docs/02-cost-analysis.md)).
+Cloudflare has all the primitives for real-time streaming — Durable Objects for sequencing, SQLite for durable writes, R2 for cold storage, WebSockets for push — but wiring them together correctly is hard. The billing model punishes you if you get it wrong: a naive SSE implementation costs **$4,000/month** for 1,000 connections. With DO hibernation and CDN request collapsing, this drops to **$18/month** for 10,000 readers.
 
 This project handles that wiring: the hibernation bridge, the cache headers, the segment rotation, the producer fencing — so you get a standards-compliant streaming API that scales on Cloudflare without surprise bills.
 
 ## What's in the Box
 
-The CLI setup wizard deploys up to **four Workers** (all optional — pick what you need):
+The CLI setup wizard deploys up to **four Workers** and an **nginx reverse proxy** (all optional — pick what you need):
 
 | Component                                                   | Package                                                  | What                                                                                                                |
 | ----------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -56,7 +56,7 @@ This package implements that spec on Cloudflare:
 - **SQLite hot log** — writes ACK after a single SQLite transaction (no object storage in the write path)
 - **R2 cold segments** — historical data rotates to immutable R2 objects automatically
 - **SSE via DO hibernation** — an internal WebSocket bridge lets the DO sleep between writes; edge workers hold client SSE connections at zero cost
-- **Collapsed reads** — concurrent reads at the same offset are served from Workers Cache, not the Durable Object
+- **CDN-friendly** — cache headers are designed for Cloudflare CDN request collapsing; cached reads cost $0
 
 ### Try It
 
@@ -133,18 +133,33 @@ See the [server README](packages/server/README.md) for the full API, session lif
 
 ---
 
-## Part 3: Read Caching
+## Part 3: Nginx Proxy (CDN Layer)
 
-Reads are cached with [Workers Cache](https://developers.cloudflare.com/workers/cache/), so many clients at the same position in a stream cost one Durable Object round-trip. No proxy or origin server is needed: serve the Worker from a Custom Domain and enable the cache in `wrangler.toml`.
+An nginx reverse proxy that puts Cloudflare's CDN in front of the streams worker.
+
+### Why the Proxy
+
+Cloudflare's CDN serves cached responses **without executing the Worker at all** — a CDN HIT costs $0 in Worker requests, $0 in DO requests, $0 in bandwidth. This is the single biggest cost lever in the system: it's the difference between $11,700/month and $18/month at 10K readers.
+
+The problem: Cloudflare's CDN can't proxy directly to a `*.workers.dev` domain. You need an origin server for the CDN to point at. The nginx proxy is that origin — a minimal pass-through that forwards requests to the server worker so the CDN can cache responses on the way back.
 
 ```
-Client → Server Worker (auth) → Workers Cache → CachedStreamReader → DO
-                                HIT: stops here
+CDN HIT:   Client → Cloudflare CDN → cached response ($0)
+CDN MISS:  Client → Cloudflare CDN → nginx → Server Worker → DO
 ```
 
-The Worker checks auth on every read before the cache is consulted. Do not enable the cache on the default entrypoint, because a cache HIT skips the Worker and its auth check.
+The proxy itself is intentionally dumb: no caching, no auth, no buffering. It passes through all Durable Streams headers and keeps connections open for long-poll and SSE. It runs on a $6/month VPS (DigitalOcean) or a free Oracle Cloud VM.
 
-Every read is billed as a Worker request, including cache HITs. Prefer SSE to long-poll when you have many constant readers. [Chapter 14](docs/14-workers-cache.md) has the design, the setup and the cost comparison.
+### Setup
+
+```bash
+docker build -t durable-streams-proxy packages/proxy
+docker run -e SERVER_NAME=ds-stream.yourdomain.com \
+           -e ORIGIN_HOST=durable-streams.<your-subdomain>.workers.dev \
+           -p 80:80 durable-streams-proxy
+```
+
+Then point a Cloudflare-proxied DNS record at the VPS. See the [proxy README](packages/proxy/README.md) for details.
 
 ---
 

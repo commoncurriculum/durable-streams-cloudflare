@@ -3,24 +3,6 @@ main = "src/http/worker.ts"
 compatibility_date = "2026-02-02"
 compatibility_flags = []
 
-# Workers Cache (docs/14-workers-cache.md). The default entrypoint MUST stay
-# uncached: a cache HIT skips the Worker, and with it the JWT check. It
-# authorizes each read, then forwards it to CachedStreamReader.
-[cache]
-enabled = true
-
-[exports.default]
-type = "worker"
-
-[exports.default.cache]
-enabled = false
-
-[exports.CachedStreamReader]
-type = "worker"
-
-[exports.CachedStreamReader.cache]
-enabled = true
-
 [durable_objects]
 bindings = [
   { name = "STREAMS", class_name = "StreamDO" },
@@ -70,6 +52,7 @@ dead_letter_queue = "subscription-fanout-dlq"
 [vars]
 # SEGMENT_MAX_MESSAGES = "1000"
 # SEGMENT_MAX_BYTES = "4194304"
+# LONG_POLL_TIMEOUT_MS = "25000"
 # Comma-separated CORS origins allowed for ALL projects (in addition to per-project origins)
 # CORS_ORIGINS = "https://admin.example.com,https://dashboard.example.com"
 ESTUARY_TTL_SECONDS = "86400"

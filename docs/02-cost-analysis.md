@@ -2,8 +2,6 @@
 
 Every major architectural decision in this system was driven by Cloudflare's billing model. This chapter documents the cost analysis that motivated the move from SSE-on-DO to WebSocket Hibernation, from Worker-only caching to CDN request collapsing, and ultimately to the VPS proxy architecture.
 
-> **The proxy described here has been removed.** The free CDN HITs in this chapter no longer apply: with Workers Cache every read is billed as a Worker request. See [Chapter 14](14-workers-cache.md) for the comparison.
-
 ## Cloudflare Pricing Reference
 
 | Resource | Rate | Included (Workers Paid $5/mo) |
@@ -32,7 +30,7 @@ At $12.50/M GB-seconds with 128 MB per DO:
 | Transport | DO State | Hourly Cost | Monthly (24/7) |
 |-----------|----------|-------------|----------------|
 | **SSE (direct to DO)** | Always awake | $5.79 | ~$4,170 |
-| **Long-Poll** | Awake during 4s poll windows | $5.96 | ~$4,290 |
+| **Long-Poll** | Awake while any poll waits (25s by default) | $5.96 | ~$4,290 |
 | **WebSocket + Hibernation** | Sleeps between writes | $0.06 | ~$43 |
 
 WebSocket Hibernation is **~100x cheaper** because the DO only bills for the milliseconds of actual request processing (~10ms per write). Hibernation-eligible DOs are not billed even before the runtime has actually hibernated them.
@@ -57,7 +55,7 @@ Client <── SSE ──── Edge Worker <── WebSocket (Hibernation API) 
 
 Even with Hibernation solving DO duration costs, Worker request volume dominates at scale.
 
-At 10K concurrent readers with long-poll (1 request every 4s reconnect cycle):
+At 10K concurrent readers with long-poll (assuming 1 request every 4s; idle polls now wait 25s):
 - **Worker requests**: ~216K/min = 6.5B/month = **$1,950/month**
 - DO requests at 91% cache HIT: 585M/month = $87.60
 - DO requests at 99% cache HIT: 65M/month = $9.75
@@ -99,9 +97,7 @@ The 650x cost reduction from $11,700 to $18 comes from two insights stacked toge
 1. **WebSocket Hibernation** eliminates DO duration billing (~100x cheaper)
 2. **CDN request collapsing** eliminates Worker execution for HITs (~100x cheaper again)
 
-## Why the VPS Proxy Existed
-
-> **Historical:** the nginx proxy was removed in favor of Workers Cache. See [Chapter 14](14-workers-cache.md), including how the cost changes.
+## Why the VPS Proxy Exists
 
 Cloudflare CDN cannot proxy directly to a Cloudflare Worker — you can't point a CDN-proxied CNAME at a `*.workers.dev` domain. The VPS (nginx on a $6/month DigitalOcean droplet or free Oracle Cloud VM) exists solely to bridge this gap:
 
@@ -157,7 +153,7 @@ At the 10K reader scenario (6.5B requests/month total, 99% CDN HIT rate):
 - 65M CDN MISSes reach the core Worker, each triggering a KV read = **$32.50/month**
 - This is the second-largest cost after Worker requests in the CDN-proxied model
 
-KV reads are cached within a single Worker invocation but not across invocations. There is no cross-request caching of registry lookups.
+Stream reads reuse a project's config for 10 seconds per Worker instance (`PROJECT_CONFIG_CACHE_MS`), so most reads skip this lookup. A removed signing key keeps working for reads for up to that much longer. Writes and config routes always read KV.
 
 ### R2 Operation Costs
 

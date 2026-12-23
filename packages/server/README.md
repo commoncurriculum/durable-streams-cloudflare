@@ -49,14 +49,13 @@ npm install @durable-streams-cloudflare/server
 ```ts
 import {
   ServerWorker,
-  CachedStreamReader,
   StreamDO,
-  StreamSubscribersDO,
+  SubscriptionDO,
   EstuaryDO,
 } from "@durable-streams-cloudflare/server";
 
 export default ServerWorker;
-export { CachedStreamReader, StreamDO, StreamSubscribersDO, EstuaryDO };
+export { StreamDO, SubscriptionDO, EstuaryDO };
 ```
 
 `wrangler.toml`:
@@ -66,27 +65,10 @@ name = "durable-streams-server"
 main = "src/worker.ts"
 compatibility_date = "2026-02-02"
 
-# Workers Cache. Never enable it on the default entrypoint: a cache HIT skips
-# the Worker, and with it the JWT check. See docs/14-workers-cache.md.
-[cache]
-enabled = true
-
-[exports.default]
-type = "worker"
-
-[exports.default.cache]
-enabled = false
-
-[exports.CachedStreamReader]
-type = "worker"
-
-[exports.CachedStreamReader.cache]
-enabled = true
-
 [durable_objects]
 bindings = [
   { name = "STREAMS", class_name = "StreamDO" },
-  { name = "SUBSCRIPTION_DO", class_name = "StreamSubscribersDO" },
+  { name = "SUBSCRIPTION_DO", class_name = "SubscriptionDO" },
   { name = "ESTUARY_DO", class_name = "EstuaryDO" },
 ]
 
@@ -96,7 +78,7 @@ new_sqlite_classes = ["StreamDO"]
 
 [[migrations]]
 tag = "v2"
-new_sqlite_classes = ["StreamSubscribersDO"]
+new_sqlite_classes = ["SubscriptionDO"]
 
 [[migrations]]
 tag = "v3"
@@ -307,6 +289,7 @@ See the [Durable Streams protocol spec](https://github.com/electric-sql/durable-
 | `DEBUG_TIMING`         | `0`       | Set to `1` to emit `Server-Timing` headers  |
 | `SEGMENT_MAX_MESSAGES` | `1000`    | Max messages per R2 segment before rotation |
 | `SEGMENT_MAX_BYTES`    | `4194304` | Max bytes per R2 segment before rotation    |
+| `LONG_POLL_TIMEOUT_MS` | `25000`   | How long an idle long-poll waits before 204 |
 
 ### Wrangler Bindings
 

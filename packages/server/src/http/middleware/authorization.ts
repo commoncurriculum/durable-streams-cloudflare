@@ -41,9 +41,10 @@ async function getStreamMeta(
 /**
  * Stream-scoped auth middleware. Mounted on /v1/stream/*.
  * - Validates projectId/streamPath are present (400)
- * - For reads (GET/HEAD): looks up stream metadata, skips auth if public
+ * - For reads (GET/HEAD): requires a JWT for the stream, unless it is public
  * - For mutations: requires JWT with write/manage scope
- * - Sets `streamMeta` in context on success
+ * - Sets `loadStreamMeta` in context on success. Stream metadata is a billed KV
+ *   read, so it is loaded only when something needs it, at most once per request
  */
 // biome-ignore lint: Hono context typing is complex; middleware is wired through the app
 export async function authorizationMiddleware(
@@ -67,15 +68,17 @@ export async function authorizationMiddleware(
   const method = c.req.method.toUpperCase();
   const isStreamRead = method === "GET" || method === "HEAD";
 
-  let streamMeta: StreamMeta | null = null;
+  let streamMeta: Promise<StreamMeta | null> | undefined;
+  const loadStreamMeta = () => (streamMeta ??= getStreamMeta(c.env.REGISTRY, doKey));
+
   if (isStreamRead) {
-    streamMeta = await getStreamMeta(c.env.REGISTRY, doKey);
-    if (!streamMeta?.public) {
-      if (!jwtClaims)
-        return wrapAuthorizationError(401, ErrorCode.UNAUTHORIZED, "unauthorized", corsOrigin);
-      if (jwtClaims.stream_id !== undefined && jwtClaims.stream_id !== c.get("streamId")) {
-        return wrapAuthorizationError(403, ErrorCode.FORBIDDEN, "forbidden", corsOrigin);
-      }
+    const tokenCoversStream =
+      jwtClaims !== null &&
+      (jwtClaims.stream_id === undefined || jwtClaims.stream_id === c.get("streamId"));
+    if (!tokenCoversStream && !(await loadStreamMeta())?.public) {
+      return jwtClaims
+        ? wrapAuthorizationError(403, ErrorCode.FORBIDDEN, "forbidden", corsOrigin)
+        : wrapAuthorizationError(401, ErrorCode.UNAUTHORIZED, "unauthorized", corsOrigin);
     }
   } else {
     if (!jwtClaims)
@@ -85,13 +88,14 @@ export async function authorizationMiddleware(
     }
   }
 
-  c.set("streamMeta", streamMeta);
+  c.set("loadStreamMeta", loadStreamMeta);
 
   await next();
 
   // HEAD responses: include reader key so clients can discover it
-  if (method === "HEAD" && c.res?.ok && streamMeta?.readerKey) {
-    c.res.headers.set(HEADER_STREAM_READER_KEY, streamMeta.readerKey);
+  if (method === "HEAD" && c.res?.ok) {
+    const readerKey = (await loadStreamMeta())?.readerKey;
+    if (readerKey) c.res.headers.set(HEADER_STREAM_READER_KEY, readerKey);
   }
 }
 // #endregion docs-authorize-request
