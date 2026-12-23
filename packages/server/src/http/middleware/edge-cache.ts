@@ -129,13 +129,15 @@ export function createEdgeCacheMiddleware(inFlight: Map<string, Promise<InFlight
       // Resolve in-flight promise so coalesced waiters get the result.
       // Use rawResponse headers (pre-enrichment) so each waiter applies its own CORS.
       if (resolveCoalesce && cacheUrl) {
-        resolveInFlightWaiters(
-          inFlight,
-          cacheUrl,
-          rawResponse,
-          bodyBuffer,
-          resolveCoalesce,
-          storedInCache,
+        c.executionCtx.waitUntil(
+          resolveInFlightWaiters(
+            inFlight,
+            cacheUrl,
+            rawResponse,
+            bodyBuffer,
+            resolveCoalesce,
+            storedInCache,
+          ),
         );
       }
 

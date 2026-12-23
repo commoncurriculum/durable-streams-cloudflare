@@ -61,6 +61,9 @@ export async function tryCoalesceInFlight(
  * COALESCE_LINGER_MS so requests arriving just after resolution still find
  * the resolved promise (covers the gap before cache.put completes).
  * Otherwise deletes immediately to avoid serving stale data.
+ *
+ * Pass the returned promise to waitUntil(). Timers die with their request, and
+ * without this one the entry would stay, and be served, for the isolate's life.
  */
 export function resolveInFlightWaiters(
   inFlight: Map<string, Promise<InFlightResult>>,
@@ -69,7 +72,7 @@ export function resolveInFlightWaiters(
   bodyBuffer: ArrayBuffer,
   resolve: (r: InFlightResult) => void,
   storedInCache: boolean,
-): void {
+): Promise<void> {
   const rawHeaders: [string, string][] = [];
   for (const [k, v] of response.headers) {
     rawHeaders.push([k, v]);
@@ -84,15 +87,18 @@ export function resolveInFlightWaiters(
     // Linger so requests arriving just after resolution still find
     // the resolved promise (covers the gap before cache.put completes).
     const lingerPromise = inFlight.get(cacheUrl);
-    setTimeout(() => {
-      if (inFlight.get(cacheUrl) === lingerPromise) {
-        inFlight.delete(cacheUrl);
-      }
-    }, COALESCE_LINGER_MS);
-  } else {
-    // Response was NOT cached (e.g., at-tail plain GET, 404, 204).
-    // Delete immediately — lingering would serve stale data when
-    // the stream's tail moves on the next append.
-    inFlight.delete(cacheUrl);
+    return new Promise((done) => {
+      setTimeout(() => {
+        if (inFlight.get(cacheUrl) === lingerPromise) {
+          inFlight.delete(cacheUrl);
+        }
+        done();
+      }, COALESCE_LINGER_MS);
+    });
   }
+  // Response was NOT cached (e.g., at-tail plain GET, 404, 204).
+  // Delete immediately — lingering would serve stale data when
+  // the stream's tail moves on the next append.
+  inFlight.delete(cacheUrl);
+  return Promise.resolve();
 }

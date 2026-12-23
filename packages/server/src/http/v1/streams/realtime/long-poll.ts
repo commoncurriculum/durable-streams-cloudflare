@@ -28,6 +28,7 @@ import { generateResponseCursor } from "./cursor";
 /** Tags the sockets that hold waiting long-polls, apart from SSE sockets. */
 export const LONG_POLL_TAG = "long-poll";
 const MAX_LONG_POLL_WAITERS = 10_000;
+const LONG_POLL_RETRY_AFTER_SECONDS = 5;
 
 /** What a waiting socket needs to be answered. Survives hibernation. */
 type LongPollWaiter = {
@@ -37,8 +38,9 @@ type LongPollWaiter = {
 };
 
 /**
- * The answer to a waiting edge worker: this as a text frame, then the body, if
- * there is one, as a binary frame, then a close.
+ * The answer to a waiting edge worker: the body, if there is one, as a binary
+ * frame, then this as a text frame, then a close. This goes last, so an answer
+ * that has arrived is always complete.
  */
 export type LongPollAnswer = {
   status: number;
@@ -150,8 +152,13 @@ export async function handleLongPoll(
   // #endregion docs-long-poll-immediate
 
   // #region docs-long-poll-wait
-  // At capacity: answer now and let the client poll again.
-  if (ctx.getWebSockets(LONG_POLL_TAG).length >= MAX_LONG_POLL_WAITERS) return immediate;
+  // At capacity, make clients back off. After a 204 they would poll again at
+  // once, and each of those requests is billed.
+  if (ctx.getWebSockets(LONG_POLL_TAG).length >= MAX_LONG_POLL_WAITERS) {
+    const busy = errorResponse(503, ErrorCode.TOO_MANY_READERS, "too many waiting readers");
+    busy.headers.set("Retry-After", String(LONG_POLL_RETRY_AFTER_SECONDS));
+    return busy;
+  }
 
   const pair = new WebSocketPair();
   const [client, server] = [pair[0], pair[1]];
@@ -196,8 +203,8 @@ export async function wakeLongPolls(
         delayMs: woken === 0 ? 0 : Math.random() * LONGPOLL_STAGGER_MS,
       };
       ws.serializeAttachment(null);
-      ws.send(JSON.stringify(answer));
       if (body.byteLength > 0) ws.send(body);
+      ws.send(JSON.stringify(answer));
       ws.close(1000, "answered");
       woken += 1;
     } catch (e) {

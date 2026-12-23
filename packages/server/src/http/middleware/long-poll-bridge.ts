@@ -7,7 +7,7 @@ import type { LongPollAnswer } from "../v1/streams/realtime/long-poll";
  * Durable Object can sleep. Idle time costs nothing in a worker.
  *
  * The object answers directly when it can. Otherwise it returns a WebSocket,
- * and sends its answer over that before closing it.
+ * and sends its answer over that.
  */
 export async function bridgeLongPollViaWebSocket(
   stub: DurableObjectStub<StreamDO>,
@@ -22,7 +22,8 @@ export async function bridgeLongPollViaWebSocket(
   if (!ws) return response;
 
   let answer: LongPollAnswer | undefined;
-  let body: ArrayBuffer | null = null;
+  // Newer compatibility dates deliver a Blob, which Response takes as well.
+  let body: ArrayBuffer | Blob | null = null;
   await new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, Number(timeoutSetting) || LONG_POLL_TIMEOUT_MS_DEFAULT);
     const done = () => {
@@ -30,8 +31,13 @@ export async function bridgeLongPollViaWebSocket(
       resolve();
     };
     ws.addEventListener("message", ({ data }) => {
-      if (typeof data === "string") answer = JSON.parse(data);
-      else body = data;
+      if (typeof data !== "string") {
+        body = data;
+        return;
+      }
+      // The answer is the last frame, so the body is already here.
+      answer = JSON.parse(data);
+      done();
     });
     ws.addEventListener("close", done);
     ws.addEventListener("error", done);

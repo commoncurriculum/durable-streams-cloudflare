@@ -6,7 +6,13 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from "cloudflare:test";
+import { Hono } from "hono";
 import { SignJWT } from "jose";
+import { createEdgeCacheMiddleware } from "../../../../../../src/http/middleware/edge-cache";
+import { bridgeLongPollViaWebSocket } from "../../../../../../src/http/middleware/long-poll-bridge";
+import type { ReadPath } from "../../../../../../src/http/v1/streams/read/path";
+import { wakeLongPolls } from "../../../../../../src/http/v1/streams/realtime/long-poll";
+import type { StreamContext } from "../../../../../../src/http/v1/streams/types";
 import type { StreamDoStorage } from "../../../../../../src/storage/stream-do";
 import { createStreamWorker } from "../../../../../../src/http/router";
 
@@ -229,6 +235,92 @@ describe("long-poll waiting", () => {
     await request("s", { method: "POST", body: "world" });
     expect(await (await poll).text()).toBe("world");
     await background;
+  });
+
+  it("delivers a message larger than one read chunk", async () => {
+    const tail = await createStream("s");
+    const poll = request(`s?offset=${tail}&live=long-poll`);
+    await waitForSockets("s", 1);
+
+    const body = "x".repeat(1.5 * 1024 * 1024);
+    expect((await request("s", { method: "POST", body })).status).toBe(204);
+    expect((await poll).text === body).toBe(true);
+  });
+
+  it("tells clients to back off when too many are waiting", async () => {
+    const tail = await createStream("s", "hello");
+    await runInDurableObject(stub("s"), (_instance, state) => {
+      state.getWebSockets = () => Array(10_000).fill(null);
+    });
+    const result = await request(`s?offset=${tail}&live=long-poll`);
+    expect(result.status).toBe(503);
+    expect(result.headers.get("Retry-After")).toBeTruthy();
+  });
+
+  it("forgets a shared response once the request that produced it is done", async () => {
+    const inFlight = new Map();
+    const edge = new Hono();
+    edge.use("*", async (c, next) => {
+      c.set("loadStreamMeta" as never, (async () => null) as never);
+      await next();
+    });
+    edge.use("*", createEdgeCacheMiddleware(inFlight));
+    edge.get("*", (c) => c.body("data", 200, { "Cache-Control": "public, max-age=20" }));
+
+    const ctx = createExecutionContext();
+    await edge.request(`https://edge.test/${project}?live=long-poll`, {}, env, ctx);
+    expect(inFlight.size).toBe(1);
+    // Timers die with the request, so cleanup must be part of its background work.
+    await waitOnExecutionContext(ctx);
+    expect(inFlight.size).toBe(0);
+  });
+
+  it("never delivers half an answer when the poll times out", async () => {
+    const frames: (string | ArrayBuffer)[] = [];
+    const socket = {
+      send: (frame: string | ArrayBuffer) => frames.push(frame),
+      close: () => {},
+      deserializeAttachment: () => ({ offset: 5, cursor: null, cacheControl: "no-store" }),
+      serializeAttachment: () => {},
+    } as unknown as WebSocket;
+
+    const tail = await createStream("s", "hello");
+    await request("s", { method: "POST", body: "world" });
+    await runInDurableObject(stub("s"), async (instance) => {
+      const { storage, readPath } = instance as unknown as {
+        storage: StreamDoStorage;
+        readPath: ReadPath;
+      };
+      await wakeLongPolls(
+        {
+          getStream: (id: string) => storage.getStream(id),
+          readFromOffset: readPath.readFromOffset.bind(readPath),
+          encodeOffset: async () => "next",
+        } as unknown as StreamContext,
+        `${project}/s`,
+        [socket],
+      );
+    });
+    expect(frames).toHaveLength(2);
+
+    // Only the first of the two frames reaches the edge before the timeout.
+    const pair = new WebSocketPair();
+    pair[1].accept();
+    pair[1].send(frames[0]);
+    const response = await bridgeLongPollViaWebSocket(
+      {
+        fetch: async () =>
+          new Response(null, {
+            status: 101,
+            webSocket: pair[0],
+            headers: { "Stream-Next-Offset": tail },
+          }),
+      } as unknown as Parameters<typeof bridgeLongPollViaWebSocket>[0],
+      new Request("https://edge.test/"),
+      "50",
+    );
+    expect(response.status).toBe(204);
+    expect(response.headers.get("Stream-Next-Offset")).toBe(tail);
   });
 
   it("asks the client to poll again when the socket drops", async () => {
