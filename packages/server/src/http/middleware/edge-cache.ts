@@ -77,78 +77,79 @@ export function createEdgeCacheMiddleware(inFlight: Map<string, Promise<InFlight
       !inFlight.has(cacheUrl) &&
       inFlight.size < MAX_IN_FLIGHT
     ) {
-      inFlight.set(
-        cacheUrl,
-        new Promise<InFlightResult>((resolve, reject) => {
-          resolveCoalesce = resolve;
-          rejectCoalesce = reject;
-        }),
-      );
+      const result = new Promise<InFlightResult>((resolve, reject) => {
+        resolveCoalesce = resolve;
+        rejectCoalesce = reject;
+      });
+      inFlight.set(cacheUrl, result);
+      // Others may be waiting on this request, so finish it even if this client
+      // disconnects. Otherwise Cloudflare may cancel it and leave them hanging.
+      c.executionCtx.waitUntil(result.catch(() => {}));
     }
 
     try {
       await next();
+      // --- After-phase: response post-processing ---
+
+      // Buffer body so it can be shared with coalesced waiters
+      const rawResponse = c.res;
+      const bodyBuffer = await rawResponse.arrayBuffer();
+      c.res = new Response(bodyBuffer, {
+        status: rawResponse.status,
+        statusText: rawResponse.statusText,
+        headers: new Headers(rawResponse.headers),
+      });
+
+      // On successful stream creation, write metadata to KV for edge lookups
+      if (method === "PUT" && c.res.status === 201 && c.env.REGISTRY) {
+        const doKey = c.get("streamPath");
+        writeStreamCreationMetadata(
+          url,
+          doKey,
+          undefined,
+          c.env.REGISTRY,
+          (p: Promise<unknown>) => c.executionCtx.waitUntil(p),
+          c.res,
+        );
+      }
+
+      // Store cacheable 200 responses in edge cache
+      let storedInCache = false;
+      if (cacheable && c.res.status === 200 && cacheUrl) {
+        storedInCache = await storeInEdgeCache(
+          (p: Promise<unknown>) => c.executionCtx.waitUntil(p),
+          cacheUrl,
+          isLongPoll,
+          c.get("loadStreamMeta"),
+          url,
+          c.res,
+        );
+      }
+
+      // Resolve in-flight promise so coalesced waiters get the result.
+      // Use rawResponse headers (pre-enrichment) so each waiter applies its own CORS.
+      if (resolveCoalesce && cacheUrl) {
+        resolveInFlightWaiters(
+          inFlight,
+          cacheUrl,
+          rawResponse,
+          bodyBuffer,
+          resolveCoalesce,
+          storedInCache,
+        );
+      }
+
+      // X-Cache header on cacheable responses
+      if (cacheStatus) {
+        c.res.headers.set("X-Cache", cacheStatus);
+      }
     } catch (err) {
+      // Whatever failed, waiters must hear about it, or they would hang.
       if (rejectCoalesce && cacheUrl) {
         rejectCoalesce(err);
         inFlight.delete(cacheUrl);
       }
       throw err;
-    }
-
-    // --- After-phase: response post-processing ---
-
-    // Buffer body so it can be shared with coalesced waiters
-    const rawResponse = c.res;
-    const bodyBuffer = await rawResponse.arrayBuffer();
-    c.res = new Response(bodyBuffer, {
-      status: rawResponse.status,
-      statusText: rawResponse.statusText,
-      headers: new Headers(rawResponse.headers),
-    });
-
-    // On successful stream creation, write metadata to KV for edge lookups
-    if (method === "PUT" && c.res.status === 201 && c.env.REGISTRY) {
-      const doKey = c.get("streamPath");
-      writeStreamCreationMetadata(
-        url,
-        doKey,
-        undefined,
-        c.env.REGISTRY,
-        (p: Promise<unknown>) => c.executionCtx.waitUntil(p),
-        c.res,
-      );
-    }
-
-    // Store cacheable 200 responses in edge cache
-    let storedInCache = false;
-    if (cacheable && c.res.status === 200 && cacheUrl) {
-      storedInCache = await storeInEdgeCache(
-        (p: Promise<unknown>) => c.executionCtx.waitUntil(p),
-        cacheUrl,
-        isLongPoll,
-        c.get("loadStreamMeta"),
-        url,
-        c.res,
-      );
-    }
-
-    // Resolve in-flight promise so coalesced waiters get the result.
-    // Use rawResponse headers (pre-enrichment) so each waiter applies its own CORS.
-    if (resolveCoalesce && cacheUrl) {
-      resolveInFlightWaiters(
-        inFlight,
-        cacheUrl,
-        rawResponse,
-        bodyBuffer,
-        resolveCoalesce,
-        storedInCache,
-      );
-    }
-
-    // X-Cache header on cacheable responses
-    if (cacheStatus) {
-      c.res.headers.set("X-Cache", cacheStatus);
     }
   };
 }

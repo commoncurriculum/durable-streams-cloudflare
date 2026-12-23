@@ -5,7 +5,9 @@ export const SSE_RECONNECT_MS = 55_000;
 /**
  * How long an idle long-poll waits before returning 204. Every 204 costs the
  * client another billed request that no cache can absorb, so longer is cheaper.
- * Must stay below the read timeout of any proxy you put in front.
+ * Must stay below 30 seconds, which is how long a worker can outlive a client
+ * that disconnects while other readers share its request, and below the read
+ * timeout of any proxy you put in front.
  * Override with the LONG_POLL_TIMEOUT_MS variable.
  */
 export const LONG_POLL_TIMEOUT_MS_DEFAULT = 25_000;
@@ -27,6 +29,5 @@ export const LONGPOLL_STAGGER_MS = 100;
 export const SEGMENT_MAX_BYTES_DEFAULT = 4 * 1024 * 1024;
 export const SEGMENT_MAX_MESSAGES_DEFAULT = 1000;
 export const MAX_SSE_CLIENTS_DEFAULT = 10_000;
-export const SSE_BROADCAST_BATCH_SIZE = 100;
 /** Default DO storage quota (10 GB). Writes are rejected at 90% of this value. */
 export const DO_STORAGE_QUOTA_BYTES_DEFAULT = 10 * 1024 * 1024 * 1024;

@@ -13,13 +13,8 @@ import { HttpError, ErrorCode } from "../../../shared/errors";
 import { evaluateProducer } from "../shared/producer";
 import { validateStreamSeq, buildClosedConflict } from "../shared/close";
 import { buildAppendBatch } from "../../../../storage/stream-do/append-batch";
-import {
-  broadcastSse,
-  broadcastSseControl,
-  broadcastWebSocket,
-  broadcastWebSocketControl,
-  wakeLongPolls,
-} from "../realtime/handlers";
+import { broadcastWebSocket, broadcastWebSocketControl } from "../realtime/handlers";
+import { wakeLongPolls } from "../realtime/long-poll";
 import type { StreamContext } from "../types";
 import type { StreamSubscribersDO } from "../../estuary/stream-subscribers-do";
 
@@ -314,8 +309,7 @@ export async function appendStream(
     // Notify waiters
     await wakeLongPolls(ctx, streamId);
 
-    // Notify SSE and WebSocket clients that the stream closed
-    await broadcastSseControl(ctx, streamId, meta, meta.tail_offset, true);
+    // Tell SSE clients (each behind an edge WebSocket) that the stream closed
     await broadcastWebSocketControl(ctx, streamId, meta, meta.tail_offset, true);
 
     // Record metrics
@@ -386,17 +380,6 @@ export async function appendStream(
   // 8. Broadcast to live clients
   const writeTimestamp = Date.now();
   const doneBroadcast = ctx.timing?.start("do.broadcast");
-
-  await broadcastSse(
-    ctx,
-    streamId,
-    meta,
-    meta.content_type,
-    batch.ssePayload,
-    batch.newTailOffset,
-    closeStream,
-    writeTimestamp,
-  );
 
   await broadcastWebSocket(
     ctx,

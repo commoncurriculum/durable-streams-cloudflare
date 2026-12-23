@@ -7,6 +7,7 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { SignJWT } from "jose";
+import type { StreamDoStorage } from "../../../../../../src/storage/stream-do";
 import { createStreamWorker } from "../../../../../../src/http/router";
 
 // A waiting long-poll must not keep its Durable Object awake, because awake
@@ -173,6 +174,61 @@ describe("long-poll waiting", () => {
 
     await request("s", { method: "DELETE" });
     expect((await poll).status).toBe(404);
+  });
+
+  it("answers with a write that lands while the poll is being set up", async () => {
+    const tail = await createStream("s", "hello");
+    // Append right after the object accepts the socket, before it returns the 101.
+    await runInDurableObject(stub("s"), (instance, state) => {
+      const accept = state.acceptWebSocket.bind(state);
+      const storage = (instance as unknown as { storage: StreamDoStorage }).storage;
+      const getStream = storage.getStream.bind(storage);
+      state.acceptWebSocket = (ws, tags) => {
+        accept(ws, tags);
+        state.acceptWebSocket = accept;
+        storage.getStream = async (streamId) => {
+          storage.getStream = getStream;
+          const appended = await instance.routeStreamRequest(
+            `${project}/s`,
+            new Request("https://do/", {
+              method: "POST",
+              headers: { "Content-Type": "text/plain" },
+              body: "world",
+            }),
+          );
+          expect(appended.status).toBe(204);
+          return getStream(streamId);
+        };
+      };
+    });
+
+    const result = await request(`s?offset=${tail}&live=long-poll`);
+    expect(result.status).toBe(200);
+    expect(result.text).toBe("world");
+  });
+
+  it("outlives a client that disconnects, for readers sharing its request", async () => {
+    const tail = await createStream("s", "hello");
+    const ctx = createExecutionContext();
+    const poll = app.request(
+      `/v1/stream/${project}/s?offset=${tail}&live=long-poll`,
+      { headers: { Authorization: `Bearer ${token}` } },
+      { ...env, LONG_POLL_TIMEOUT_MS: "10000" },
+      ctx,
+    );
+    await waitForSockets("s", 1);
+
+    // Work passed to waitUntil() is what survives a disconnect.
+    let finished = false;
+    const background = waitOnExecutionContext(ctx).then(() => {
+      finished = true;
+    });
+    await scheduler.wait(100);
+    expect(finished).toBe(false);
+
+    await request("s", { method: "POST", body: "world" });
+    expect(await (await poll).text()).toBe("world");
+    await background;
   });
 
   it("asks the client to poll again when the socket drops", async () => {

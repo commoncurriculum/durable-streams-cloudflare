@@ -3,7 +3,8 @@ import { errorResponse, ErrorCode } from "../../../shared/errors";
 import { logWarn } from "../../../../log";
 import { deleteStreamEntry } from "../../../../storage/registry";
 import type { StreamContext } from "../types";
-import { closeAllSseClients, closeAllWebSockets, wakeLongPolls } from "../realtime/handlers";
+import { closeAllWebSockets } from "../realtime/handlers";
+import { wakeLongPolls } from "../realtime/long-poll";
 
 // #region docs-handle-delete
 export async function handleDelete(ctx: StreamContext, streamId: string): Promise<Response> {
@@ -17,7 +18,6 @@ export async function handleDelete(ctx: StreamContext, streamId: string): Promis
 
     await ctx.storage.deleteStreamData(streamId);
     await wakeLongPolls(ctx, streamId);
-    await closeAllSseClients(ctx);
     closeAllWebSockets(ctx);
 
     // FIX-015: R2 segment deletion with per-segment error handling

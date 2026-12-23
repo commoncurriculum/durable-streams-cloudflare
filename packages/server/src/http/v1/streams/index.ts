@@ -1,8 +1,7 @@
 import { Hono } from "hono";
 import { DurableObject } from "cloudflare:workers";
 import { logError } from "../../../log";
-import { LONG_POLL_TAG } from "./realtime/handlers";
-import type { SseState } from "./realtime/handlers";
+import { LONG_POLL_TAG } from "./realtime/long-poll";
 import { StreamDoStorage } from "../../../storage/stream-do";
 import type { StreamMeta } from "../../../storage/stream-do";
 import { parseStreamPathFromUrl } from "../../shared/stream-path";
@@ -31,7 +30,6 @@ type DoAppEnv = {
 
 export class StreamDO extends DurableObject<StreamEnv> {
   private storage: StreamDoStorage;
-  private sseState: SseState = { clients: new Map(), nextId: 0 };
   private readPath: ReadPath;
   private rotating = false;
   private app: Hono<DoAppEnv>;
@@ -65,7 +63,6 @@ export class StreamDO extends DurableObject<StreamEnv> {
         state: this.ctx,
         env: this.env,
         storage: this.storage,
-        sseState: this.sseState,
         getStream: (sid) => this.getStream(sid),
         resolveOffset: (sid, meta, offsetParam) =>
           resolveOffsetParam(this.storage, sid, meta, offsetParam),

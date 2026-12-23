@@ -1,7 +1,6 @@
 import type { StreamMeta, StreamStorage, ReadResult } from "../../../storage/stream-do";
 import type { Timing } from "../../shared/timing";
 import type { ProducerInput } from "./shared/producer";
-import type { SseState } from "./realtime/handlers";
 
 // ============================================================================
 // Stream Environment & Context (from router)
@@ -15,7 +14,6 @@ export type StreamEnv = {
   SEGMENT_MAX_MESSAGES?: string;
   SEGMENT_MAX_BYTES?: string;
   MAX_SSE_CLIENTS?: string;
-  LONG_POLL_TIMEOUT_MS?: string;
   DO_STORAGE_QUOTA_BYTES?: string;
   METRICS?: AnalyticsEngineDataset;
   REGISTRY?: KVNamespace;
@@ -33,7 +31,6 @@ export type StreamContext = {
   storage: StreamStorage;
   timing?: Timing;
 
-  sseState: SseState;
   getStream: (streamId: string) => Promise<StreamMeta | null>;
   resolveOffset: (
     streamId: string,

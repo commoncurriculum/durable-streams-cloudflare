@@ -73,9 +73,7 @@ export async function bridgeSseViaWebSocket(
         }
       } else if (msg.type === "control") {
         const controlMsg = msg as WsControlMessage;
-        // Build SSE control event directly from the WS message — do NOT
-        // use buildSseControlEvent() which would double-process the cursor
-        // through generateResponseCursor() (the DO already computed it).
+        // The DO already computed the cursor, so pass it through as is.
         const control: Record<string, unknown> = {
           streamNextOffset: controlMsg.streamNextOffset,
         };

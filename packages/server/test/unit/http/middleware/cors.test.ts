@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { env } from "cloudflare:test";
+import { createExecutionContext, env } from "cloudflare:test";
 import { createStreamWorker } from "../../../../src/http/worker";
 
 const PROJECT_ID = "_default";
@@ -220,6 +220,7 @@ describe("Per-project CORS from KV", () => {
         headers: { Authorization: `Bearer ${token}` },
       },
       env,
+      createExecutionContext(),
     );
 
     expect(response.status).toBe(404);

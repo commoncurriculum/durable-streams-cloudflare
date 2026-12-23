@@ -1,7 +1,8 @@
 import { errorResponse, errorToResponse, ErrorCode } from "../../../shared/errors";
 import { readStream } from "./index";
 import type { StreamContext } from "../types";
-import { handleLongPoll, handleWsUpgrade } from "../realtime/handlers";
+import { handleWsUpgrade } from "../realtime/handlers";
+import { handleLongPoll } from "../realtime/long-poll";
 
 /**
  * HTTP handler for GET /streams/{streamId}
@@ -24,7 +25,7 @@ export async function readStreamHttp(
       const meta = await ctx.getStream(streamId);
       doneGetStream?.();
       if (!meta) return errorResponse(404, ErrorCode.STREAM_NOT_FOUND, "stream not found");
-      return handleLongPoll(ctx, streamId, meta, url, request);
+      return handleLongPoll(ctx, streamId, meta, url);
     }
 
     if (live === "ws-internal") {

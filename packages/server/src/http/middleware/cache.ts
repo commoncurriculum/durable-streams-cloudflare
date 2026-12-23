@@ -80,8 +80,7 @@ export async function storeInEdgeCache(
     try {
       if ((await loadStreamMeta())?.readerKey) return false;
     } catch (e) {
-      // Still serve the read. Skipping the store is safe, throwing is not:
-      // coalesced waiters would never be resolved.
+      // Caching is best effort, so a failed lookup must not fail the read.
       logWarn({ cacheUrl, component: "edge-cache" }, "stream metadata lookup failed", e);
       return false;
     }
