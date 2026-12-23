@@ -10,10 +10,13 @@ import type { StreamSubscribersDO, EstuaryDO, FanoutQueueMessage } from "./v1/es
 
 // Middleware
 import { pathParsingMiddleware } from "./middleware/path-parsing";
+import { createProjectConfigMiddleware } from "./middleware/project-config";
 import { corsMiddleware } from "./middleware/cors";
 import { authenticationMiddleware } from "./middleware/authentication";
 import { authorizationMiddleware } from "./middleware/authorization";
 import { timingMiddleware, createTimer } from "./middleware/timing";
+import { bridgeLongPollViaWebSocket } from "./middleware/long-poll-bridge";
+import type { LongPollSettings } from "./middleware/long-poll-bridge";
 import { createEdgeCacheMiddleware } from "./middleware/edge-cache";
 import { bodySizeLimit } from "./middleware/body-size";
 import { rejectEmptyQueryParams } from "./middleware/query-validation";
@@ -88,7 +91,7 @@ export type BaseEnv = {
   FANOUT_QUEUE?: Queue<FanoutQueueMessage>;
   FANOUT_QUEUE_THRESHOLD?: string;
   MAX_INLINE_FANOUT?: string;
-};
+} & LongPollSettings;
 
 export { PROJECT_ID_PATTERN } from "./shared/stream-path";
 
@@ -109,7 +112,7 @@ export function createStreamWorker<E extends BaseEnv = BaseEnv>(): ExportedHandl
       streamId: string | null;
       streamPath: string | null;
       corsOrigin: string | null;
-      streamMeta: StreamMeta | null;
+      loadStreamMeta: () => Promise<StreamMeta | null>;
     };
   };
 
@@ -122,6 +125,7 @@ export function createStreamWorker<E extends BaseEnv = BaseEnv>(): ExportedHandl
   // #region docs-request-arrives
   // Global middleware
   app.use("*", pathParsingMiddleware);
+  app.use("*", createProjectConfigMiddleware());
   app.use("*", corsMiddleware);
   app.use("*", authenticationMiddleware);
 
@@ -302,7 +306,10 @@ export function createStreamWorker<E extends BaseEnv = BaseEnv>(): ExportedHandl
     const doKey = c.get("streamPath");
     const stub = c.env.STREAMS.getByName(doKey);
     const doneOrigin = createTimer(c, "edge.origin");
-    const response = await stub.routeStreamRequest(doKey, c.req.raw);
+    const isLongPoll = c.req.method === "GET" && c.req.query("live") === "long-poll";
+    const response = isLongPoll
+      ? await bridgeLongPollViaWebSocket(stub, c.req.raw, c.env)
+      : await stub.routeStreamRequest(doKey, c.req.raw);
     doneOrigin();
     return response;
   };

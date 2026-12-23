@@ -6,7 +6,7 @@ compatibility_flags = []
 [durable_objects]
 bindings = [
   { name = "STREAMS", class_name = "StreamDO" },
-  { name = "SUBSCRIPTION_DO", class_name = "SubscriptionDO" },
+  { name = "SUBSCRIPTION_DO", class_name = "StreamSubscribersDO" },
   { name = "ESTUARY_DO", class_name = "EstuaryDO" },
 ]
 
@@ -16,7 +16,7 @@ new_sqlite_classes = ["StreamDO"]
 
 [[migrations]]
 tag = "v2"
-new_sqlite_classes = ["SubscriptionDO"]
+new_sqlite_classes = ["StreamSubscribersDO"]
 
 [[migrations]]
 tag = "v3"
@@ -52,6 +52,8 @@ dead_letter_queue = "subscription-fanout-dlq"
 [vars]
 # SEGMENT_MAX_MESSAGES = "1000"
 # SEGMENT_MAX_BYTES = "4194304"
+# LONG_POLL_TIMEOUT_MS = "25000"
+# LONG_POLL_BATCH_MS = "5000"
 # Comma-separated CORS origins allowed for ALL projects (in addition to per-project origins)
 # CORS_ORIGINS = "https://admin.example.com,https://dashboard.example.com"
 ESTUARY_TTL_SECONDS = "86400"

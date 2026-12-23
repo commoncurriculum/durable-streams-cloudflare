@@ -172,6 +172,8 @@ The loadtest numbers will always show worse HIT rates than production because it
 
 ### 1. Consider Eliminating the Nginx Proxy
 
+**Done.** The proxy was removed in December 2026. See Chapter 2.
+
 The proxy exists because "you can't point Cloudflare's CDN at a Cloudflare Worker directly via CNAME." Cloudflare now supports **Custom Domains for Workers** and **Workers Routes** which could replace it.
 
 The proxy adds ~16ms in normal operation. Eliminating it via Workers Routes would:
@@ -222,4 +224,4 @@ The reproduction commands above use the distributed loadtest package at `package
 - In-flight coalescing: `packages/core/src/http/create_worker.ts` (`inFlight` Map in `createStreamWorker()`)
 - Long-poll cache headers: `packages/core/src/http/handlers/realtime.ts` (`buildLongPollHeaders` and `handleLongPoll` functions)
 - Cache constants: `packages/core/src/protocol/limits.ts` (`LONG_POLL_CACHE_SECONDS = 20`)
-- Nginx proxy: `packages/proxy/nginx.conf.template` + `packages/proxy/README.md`
+- Nginx proxy: removed (it was `packages/proxy/`)

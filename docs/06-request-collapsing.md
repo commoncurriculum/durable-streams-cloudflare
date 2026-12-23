@@ -31,9 +31,9 @@ The DO handler (`packages/core/src/http/handlers/realtime.ts`, `handleLongPoll`)
 
 1. Reads data at the requested offset
 2. If data exists immediately, returns **200** with the data
-3. If no data exists (client is at the tail), queues the client in `LongPollQueue` and waits up to 4 seconds (`LONG_POLL_TIMEOUT_MS`)
+3. If no data exists (client is at the tail), returns a hibernatable WebSocket, and the edge worker waits up to 25 seconds (`LONG_POLL_TIMEOUT_MS`) while the DO sleeps. When data arrives, it gathers more for 5 seconds (`LONG_POLL_BATCH_MS`) and answers with all of it
 4. If data arrives during the wait, returns **200** with the data
-5. If the wait times out with no data, returns **204** (no content)
+5. If the wait times out with no data, the edge worker returns **204** (no content)
 
 All responses include:
 - `Stream-Next-Offset` -- where to read next
@@ -75,7 +75,7 @@ This collapses 1M requests per long-poll cycle into **1 DO hit**. The cursor rot
 | `packages/core/src/stream/read/path.ts` | DO-level read coalescing (in-flight dedup + 100ms cache) |
 | `packages/core/src/protocol/expiry.ts` | `cacheControlFor()` — sets Cache-Control per stream TTL state |
 | `packages/core/src/protocol/etag.ts` | `buildEtag()` — ETag format |
-| `packages/core/src/protocol/limits.ts` | `LONG_POLL_TIMEOUT_MS` (4s), `LONG_POLL_CACHE_SECONDS` (20) |
+| `packages/core/src/protocol/limits.ts` | `LONG_POLL_TIMEOUT_MS_DEFAULT` (25s), `LONG_POLL_CACHE_SECONDS` (20) |
 | `packages/core/src/protocol/headers.ts` | `HEADER_STREAM_UP_TO_DATE` constant ("Stream-Up-To-Date") |
 
 ### Edge Cache Flow
@@ -187,7 +187,7 @@ When a write wakes long-poll waiters, resolving them all at once creates a thund
 
 This gives the scout time to reach the edge, get a cache MISS, fetch from the DO, and store the response in `caches.default` before the bulk of reconnecting clients arrive. Combined with the sentinel pattern, stagger reduces the number of simultaneous arrivals during the critical race window.
 
-`LONGPOLL_STAGGER_MS` is set in `packages/core/src/protocol/limits.ts`. The stagger happens inside the DO (before clients reconnect to the edge), so it adds no perceptible latency to the end-user — the data was just written and clients receive it within the stagger window.
+`LONGPOLL_STAGGER_MS` is set in `packages/core/src/protocol/limits.ts`. The DO picks each waiter's delay and the edge worker applies it (before clients reconnect), so no timer keeps the DO awake. It adds no perceptible latency to the end-user — the data was just written and clients receive it within the stagger window.
 
 ### Constants
 
@@ -197,7 +197,7 @@ This gives the scout time to reach the edge, get a cache MISS, fetch from the DO
 | `POLL_INTERVAL_MS` | 50ms | How often pollers check for the cached result |
 | `MAX_POLL_MS` | 31,000ms | Polling timeout (slightly longer than long-poll DO timeout) |
 | `SENTINEL_JITTER_MS` | 20ms | Random jitter before sentinel check to spread arrivals |
-| `LONGPOLL_STAGGER_MS` | 100ms | DO-side stagger window for long-poll waiter resolution |
+| `LONGPOLL_STAGGER_MS` | 100ms | Stagger window for long-poll waiter resolution |
 
 ### The Sentinel Race Window
 

@@ -145,8 +145,12 @@ describe("WebSocket realtime", () => {
       // Append data — triggers broadcastWebSocket
       await client.appendStream(streamId, "broadcast-payload", "text/plain");
 
-      // Continue reading on the SAME reader
-      await sse.readUntil((buf) => buf.includes("broadcast-payload"), 5000);
+      // Continue reading on the SAME reader. The control event follows the
+      // data event and can arrive in a later chunk.
+      await sse.readUntil((buf) => {
+        const payloadAt = buf.indexOf("broadcast-payload");
+        return payloadAt !== -1 && buf.indexOf("event: control", payloadAt) !== -1;
+      }, 5000);
 
       const allEvents = parseSseEvents(sse.buffer);
       const broadcastData = allEvents.find(

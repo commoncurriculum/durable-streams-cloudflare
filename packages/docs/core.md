@@ -203,7 +203,7 @@ Follow a long-poll request from wait to data delivery
 
 # 1. Long-Poll Handler Setup
 
-<<< @/../core/src/http/v1/streams/realtime/handlers.ts#docs-long-poll-setup
+<<< @/../core/src/http/v1/streams/realtime/long-poll.ts#docs-long-poll-setup
 
 The handler validates the offset, reads cache mode from context, and checks for closed streams at tail.
 
@@ -211,7 +211,7 @@ The handler validates the offset, reads cache mode from context, and checks for 
 
 # 2. Checking for Immediate Data
 
-<<< @/../core/src/http/v1/streams/realtime/handlers.ts#docs-long-poll-immediate
+<<< @/../core/src/http/v1/streams/realtime/long-poll.ts#docs-long-poll-immediate
 
 If data is immediately available, return it without waiting.
 
@@ -219,17 +219,25 @@ If data is immediately available, return it without waiting.
 
 # 3. The Waiting Game
 
-<<< @/../core/src/http/v1/streams/realtime/handlers.ts#docs-long-poll-wait
+<<< @/../core/src/http/v1/streams/realtime/long-poll.ts#docs-long-poll-wait
 
-If no data available, wait up to `LONG_POLL_TIMEOUT_MS` (default 30s). On timeout, return 204.
+If no data available, hand the edge worker a hibernatable WebSocket. It waits up to `LONG_POLL_TIMEOUT_MS` (default 25s) while the DO sleeps, and returns 204 on timeout.
 
 ---
 
-# 4. The Long-Poll Queue
+# 4. Waking Waiters
 
-<<< @/../core/src/http/v1/streams/realtime/handlers.ts#docs-long-poll-queue
+<<< @/../core/src/http/v1/streams/realtime/long-poll.ts#docs-long-poll-wake
 
-Waiters register with their current offset. When new data arrives, `notify()` wakes waiters.
+Each socket stores its offset. When new data arrives, `wakeLongPolls()` tells each waiting edge worker that it is ready.
+
+---
+
+# 5. Answering
+
+<<< @/../core/src/http/v1/streams/realtime/long-poll.ts#docs-long-poll-answer
+
+The edge worker gathers more data for `LONG_POLL_BATCH_MS` (default 5s), then asks for all of it at once.
 
 ---
 
@@ -238,25 +246,29 @@ Waiters register with their current offset. When new data arrives, `notify()` wa
 ```mermaid
 sequenceDiagram
     participant C as Client
+    participant E as Edge Worker
     participant DO as StreamDO
-    participant Q as LongPollQueue
 
-    C->>DO: GET ?live=long-poll&offset=X
+    C->>E: GET ?live=long-poll&offset=X
+    E->>DO: Same request, as a WebSocket upgrade
     DO->>DO: Check for immediate data
 
     alt Data available
-        DO-->>C: 200 + data
+        DO-->>E: 200 + data
+        E-->>C: 200 + data
     else No data
-        DO->>Q: waitForData(offset, timeout)
+        DO-->>E: 101 (hibernatable WebSocket)
+        Note over DO: Sleeps
 
         alt Writer arrives
             Note over DO: POST /v1/stream/abc
-            DO->>Q: notify(newTailOffset)
-            Q-->>DO: {timedOut: false}
-            DO-->>C: 200 + data
+            DO->>E: Ready
+            Note over E: Gathers more for 5s
+            E->>DO: Answer, please
+            DO->>E: Response over the WebSocket
+            E-->>C: 200 + data
         else Timeout
-            Q-->>DO: {timedOut: true}
-            DO-->>C: 204 No Content
+            E-->>C: 204 No Content
         end
     end
 ```
@@ -283,27 +295,19 @@ The `live` query parameter determines streaming mode: `sse` or `long-poll`.
 
 <<< @/../core/src/http/v1/streams/realtime/handlers.ts#docs-sse-setup
 
-A TransformStream is created, and the client is registered with a unique ID.
+The DO accepts a hibernatable WebSocket from the edge worker, which turns its messages into SSE.
 
 ---
 
-# 3. SSE Client Lifecycle
-
-<<< @/../core/src/http/v1/streams/realtime/handlers.ts#docs-sse-lifecycle
-
-Each client gets a close timer (55 seconds) and the response stream is returned.
-
----
-
-# 4. Broadcasting to SSE Clients
+# 3. Broadcasting to SSE Clients
 
 <<< @/../core/src/http/v1/streams/realtime/handlers.ts#docs-broadcast-sse
 
-When messages are written, `broadcastSse` pushes to all connected clients.
+When messages are written, `broadcastWebSocket` pushes to every edge worker that holds an SSE client.
 
 ---
 
-# 5. SSE Event Format
+# 4. SSE Event Format
 
 <<< @/../core/src/http/v1/streams/realtime/handlers.ts#docs-sse-data-event
 
@@ -311,7 +315,7 @@ Data events are encoded as standard SSE format. Binary content is base64-encoded
 
 ---
 
-# 6. SSE Control Events
+# 5. SSE Control Events
 
 <<< @/../core/src/http/v1/streams/realtime/handlers.ts#docs-sse-control-event
 
@@ -328,19 +332,17 @@ sequenceDiagram
     participant DO as StreamDO
 
     C->>W: GET /v1/stream/abc?live=sse
-    W->>DO: stub.routeStreamRequest(streamId, cacheMode, ...)
-    DO->>DO: handleSse()
-    DO->>DO: Create TransformStream
-    DO->>DO: Register client
-    DO-->>C: SSE stream opens
+    W->>DO: Same request, as a WebSocket upgrade
+    DO-->>W: 101 (hibernatable WebSocket)
+    W-->>C: SSE stream opens
 
     Note over DO: Catch-up data sent
 
     participant P as Publisher
     P->>DO: POST /v1/stream/abc
     DO->>DO: Store message
-    DO->>DO: broadcastSse()
-    DO-->>C: event: data
+    DO->>W: broadcastWebSocket()
+    W-->>C: event: data
 ```
 
 ---
@@ -365,8 +367,8 @@ DELETE cascades through all storage layers: SQLite ops → R2 segments.
 
 When a stream is deleted, both long-poll waiters and SSE clients are notified immediately:
 
-- `longPoll.notifyAll()` wakes all waiting clients
-- `closeAllSseClients()` cleanly closes SSE connections
+- `wakeLongPolls()` answers all waiting clients
+- `closeSseWebSockets()` closes the sockets behind SSE connections
 
 ---
 
@@ -383,8 +385,8 @@ sequenceDiagram
     DO->>DO: blockConcurrencyWhile
     DO->>SQL: listSegments()
     DO->>SQL: deleteStreamData()
-    DO->>DO: notifyAll() long-poll
-    DO->>DO: closeAllSseClients()
+    DO->>DO: wakeLongPolls()
+    DO->>DO: closeSseWebSockets()
 
     Note over DO: Background cleanup
     DO-->>R2: Delete segment objects

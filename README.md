@@ -12,7 +12,7 @@ This project handles that wiring: the hibernation bridge, the cache headers, the
 
 ## What's in the Box
 
-The CLI setup wizard deploys up to **four Workers** and an **nginx reverse proxy** (all optional — pick what you need):
+The CLI setup wizard deploys up to **four Workers** (all optional — pick what you need):
 
 | Component                                                   | Package                                                  | What                                                                                                                |
 | ----------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -133,37 +133,7 @@ See the [server README](packages/server/README.md) for the full API, session lif
 
 ---
 
-## Part 3: Nginx Proxy (CDN Layer)
-
-An nginx reverse proxy that puts Cloudflare's CDN in front of the streams worker.
-
-### Why the Proxy
-
-Cloudflare's CDN serves cached responses **without executing the Worker at all** — a CDN HIT costs $0 in Worker requests, $0 in DO requests, $0 in bandwidth. This is the single biggest cost lever in the system: it's the difference between $11,700/month and $18/month at 10K readers.
-
-The problem: Cloudflare's CDN can't proxy directly to a `*.workers.dev` domain. You need an origin server for the CDN to point at. The nginx proxy is that origin — a minimal pass-through that forwards requests to the server worker so the CDN can cache responses on the way back.
-
-```
-CDN HIT:   Client → Cloudflare CDN → cached response ($0)
-CDN MISS:  Client → Cloudflare CDN → nginx → Server Worker → DO
-```
-
-The proxy itself is intentionally dumb: no caching, no auth, no buffering. It passes through all Durable Streams headers and keeps connections open for long-poll and SSE. It runs on a $6/month VPS (DigitalOcean) or a free Oracle Cloud VM.
-
-### Setup
-
-```bash
-docker build -t durable-streams-proxy packages/proxy
-docker run -e SERVER_NAME=ds-stream.yourdomain.com \
-           -e ORIGIN_HOST=durable-streams.<your-subdomain>.workers.dev \
-           -p 80:80 durable-streams-proxy
-```
-
-Then point a Cloudflare-proxied DNS record at the VPS. See the [proxy README](packages/proxy/README.md) for details.
-
----
-
-## Part 4: Admin Dashboard
+## Part 3: Admin Dashboard
 
 Optional TanStack Start app deployed as a Cloudflare Worker. Connects to the server worker via service bindings (no auth tokens needed) and reads metrics from Analytics Engine.
 

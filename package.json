@@ -24,9 +24,9 @@
       "esbuild"
     ],
     "overrides": {
-      "vitest": "4.1.0-beta.1",
-      "@vitest/runner": "4.1.0-beta.1",
-      "@vitest/snapshot": "4.1.0-beta.1"
+      "vitest": "4.1.12",
+      "@vitest/runner": "4.1.12",
+      "@vitest/snapshot": "4.1.12"
     }
   }
 }

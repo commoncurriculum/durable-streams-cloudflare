@@ -1,3 +1,4 @@
+import { logWarn } from "../../log";
 import { HEADER_STREAM_READER_KEY, HEADER_STREAM_UP_TO_DATE } from "../shared/headers";
 import { Timing, attachTiming } from "../shared/timing";
 import { applyCorsHeaders } from "./cors";
@@ -53,6 +54,14 @@ export async function lookupEdgeCache(
 }
 
 /**
+ * Streams known to have a reader key, so that not caching them costs one KV read
+ * per isolate instead of one per response. A stale entry is harmless: the
+ * response just isn't cached.
+ */
+const streamsWithReaderKey = new Set<string>();
+const MAX_REMEMBERED_STREAMS = 10_000;
+
+/**
  * Store a cacheable 200 response in the edge cache. Returns true if stored.
  *
  * Caches mid-stream reads (immutable data) and long-poll reads (cursor rotation
@@ -60,26 +69,38 @@ export async function lookupEdgeCache(
  * are NOT cached — data can change as appends arrive, and caching them breaks
  * read-after-write consistency.
  */
-export function storeInEdgeCache(
+export async function storeInEdgeCache(
   waitUntil: (p: Promise<unknown>) => void,
   cacheUrl: string,
   isLongPoll: boolean,
-  streamMeta: StreamMeta | null,
+  loadStreamMeta: () => Promise<StreamMeta | null>,
   url: URL,
   wrapped: Response,
-): boolean {
+): Promise<boolean> {
   const cc = wrapped.headers.get("Cache-Control") ?? "";
   const atTail = wrapped.headers.get(HEADER_STREAM_UP_TO_DATE) === "true";
+  if (cc.includes("no-store") || (atTail && !isLongPoll)) return false;
+
   // Don't cache responses at bare URLs for streams with a reader key.
   // Without this guard, an authenticated client without ?rk would populate
   // a cache entry at a guessable URL that anyone could then hit.
-  const hasReaderKey = streamMeta?.readerKey;
-  const urlHasRk = url.searchParams.has("rk");
-  if (!cc.includes("no-store") && (!atTail || isLongPoll) && !(hasReaderKey && !urlHasRk)) {
-    waitUntil(caches.default.put(cacheUrl, wrapped.clone()));
-    return true;
+  if (!url.searchParams.has("rk")) {
+    if (streamsWithReaderKey.has(url.pathname)) return false;
+    try {
+      if ((await loadStreamMeta())?.readerKey) {
+        if (streamsWithReaderKey.size >= MAX_REMEMBERED_STREAMS) streamsWithReaderKey.clear();
+        streamsWithReaderKey.add(url.pathname);
+        return false;
+      }
+    } catch (e) {
+      // Caching is best effort, so a failed lookup must not fail the read.
+      logWarn({ cacheUrl, component: "edge-cache" }, "stream metadata lookup failed", e);
+      return false;
+    }
   }
-  return false;
+
+  waitUntil(caches.default.put(cacheUrl, wrapped.clone()));
+  return true;
 }
 
 /**

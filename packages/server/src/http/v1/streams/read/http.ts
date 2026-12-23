@@ -1,7 +1,8 @@
 import { errorResponse, errorToResponse, ErrorCode } from "../../../shared/errors";
 import { readStream } from "./index";
 import type { StreamContext } from "../types";
-import { handleLongPoll, handleWsUpgrade } from "../realtime/handlers";
+import { handleWsUpgrade } from "../realtime/handlers";
+import { handleLongPoll } from "../realtime/long-poll";
 
 /**
  * HTTP handler for GET /streams/{streamId}

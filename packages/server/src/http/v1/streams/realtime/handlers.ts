@@ -1,26 +1,10 @@
-import {
-  HEADER_SSE_DATA_ENCODING,
-  HEADER_STREAM_CLOSED,
-  HEADER_STREAM_NEXT_OFFSET,
-  HEADER_STREAM_UP_TO_DATE,
-  HEADER_STREAM_CURSOR,
-  HEADER_STREAM_WRITE_TIMESTAMP,
-  baseHeaders,
-  isTextual,
-} from "../../../shared/headers";
+import { HEADER_SSE_DATA_ENCODING, isTextual } from "../../../shared/headers";
 import { errorResponse, ErrorCode } from "../../../shared/errors";
 import { logError, logWarn } from "../../../../log";
-import { buildEtag } from "../shared/etag";
 import { generateResponseCursor } from "./cursor";
 import { base64Encode } from "../shared/encoding";
-import {
-  LONG_POLL_CACHE_SECONDS,
-  LONG_POLL_TIMEOUT_MS,
-  MAX_CHUNK_BYTES,
-  SSE_BROADCAST_BATCH_SIZE,
-} from "../../../shared/limits";
+import { MAX_CHUNK_BYTES } from "../../../shared/limits";
 import { ZERO_OFFSET } from "../shared/offsets";
-import { applyExpiryHeaders } from "../../../shared/expiry";
 import type { StreamMeta } from "../../../../storage/stream-do";
 import type { StreamContext } from "../types";
 
@@ -52,132 +36,7 @@ export type WsControlMessage = {
 };
 
 // ============================================================================
-// SSE Types
-// ============================================================================
-
-export type SseClient = {
-  id: number;
-  writer: WritableStreamDefaultWriter<Uint8Array>;
-  offset: number;
-  contentType: string;
-  useBase64: boolean;
-  closed: boolean;
-  cursor: string;
-  closeTimer?: number;
-};
-
-export type SseState = {
-  clients: Map<number, SseClient>;
-  nextId: number;
-};
-
-// ============================================================================
-// LongPollQueue
-// ============================================================================
-
-export type Waiter = {
-  offset: number;
-  url: string;
-  resolve: (result: { timedOut: boolean }) => void;
-  timer: number;
-};
-
-// #region docs-long-poll-queue
-export const MAX_LONG_POLL_WAITERS = 10_000;
-
-export class LongPollQueue {
-  private waiters: Waiter[] = [];
-
-  async waitForData(offset: number, url: string, timeoutMs: number): Promise<boolean> {
-    if (this.waiters.length >= MAX_LONG_POLL_WAITERS) {
-      // Reject new waiters when at capacity — caller sees "timed out" (re-fetches)
-      return true;
-    }
-
-    return await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.waiters = this.waiters.filter((w) => w.timer !== timer);
-        resolve(true);
-      }, timeoutMs) as unknown as number;
-
-      const waiter: Waiter = {
-        offset,
-        url,
-        timer,
-        resolve: (result) => resolve(result.timedOut),
-      };
-
-      this.waiters.push(waiter);
-    });
-  }
-
-  notify(newTail: number, staggerMs = 0): void {
-    // Single-pass partition: split into ready vs remaining
-    const ready: Waiter[] = [];
-    const remaining: Waiter[] = [];
-    for (const w of this.waiters) {
-      if (newTail > w.offset) {
-        ready.push(w);
-      } else {
-        remaining.push(w);
-      }
-    }
-    this.waiters = remaining;
-
-    if (staggerMs <= 0 || ready.length <= 1) {
-      for (const waiter of ready) {
-        clearTimeout(waiter.timer);
-        waiter.resolve({ timedOut: false });
-      }
-      return;
-    }
-
-    // Resolve first waiter immediately (the "scout") so its Worker
-    // caches the response before the rest reconnect.
-    clearTimeout(ready[0].timer);
-    ready[0].resolve({ timedOut: false });
-
-    // Spread remaining over [0, staggerMs] random window.
-    for (let i = 1; i < ready.length; i++) {
-      const delay = Math.random() * staggerMs;
-      setTimeout(() => {
-        clearTimeout(ready[i].timer);
-        ready[i].resolve({ timedOut: false });
-      }, delay);
-    }
-  }
-
-  notifyAll(): void {
-    const current = this.waiters;
-    this.waiters = [];
-    for (const waiter of current) {
-      clearTimeout(waiter.timer);
-      waiter.resolve({ timedOut: false });
-    }
-  }
-
-  /**
-   * Return unique URLs of waiters that would be resolved by a new tail offset.
-   * Used by the write handler to pre-cache responses before resolving waiters.
-   */
-  getReadyWaiterUrls(newTail: number): string[] {
-    const urls = new Set<string>();
-    for (const w of this.waiters) {
-      if (newTail > w.offset) urls.add(w.url);
-    }
-    return [...urls];
-  }
-
-  getWaiterCount(): number {
-    return this.waiters.length;
-  }
-}
-// #endregion docs-long-poll-queue
-
-const textEncoder = new TextEncoder();
-
-// ============================================================================
-// SSE Event Builders
+// SSE Event Builder
 // ============================================================================
 
 // #region docs-sse-data-event
@@ -200,346 +59,6 @@ export function buildSseDataEvent(payload: ArrayBuffer, useBase64: boolean): str
 }
 // #endregion docs-sse-data-event
 
-// #region docs-sse-control-event
-export function buildSseControlEvent(params: {
-  nextOffset: string;
-  upToDate: boolean;
-  streamClosed: boolean;
-  cursor: string;
-  writeTimestamp?: number;
-}): { payload: string; nextCursor: string | null } {
-  const control: Record<string, unknown> = {
-    streamNextOffset: params.nextOffset,
-  };
-
-  if (params.writeTimestamp && params.writeTimestamp > 0) {
-    control.streamWriteTimestamp = params.writeTimestamp;
-  }
-
-  if (params.streamClosed) {
-    control.streamClosed = true;
-    return {
-      payload: `event: control\n` + `data:${JSON.stringify(control)}\n\n`,
-      nextCursor: null,
-    };
-  }
-
-  const nextCursor = generateResponseCursor(params.cursor);
-  control.streamCursor = nextCursor;
-  if (params.upToDate) control.upToDate = true;
-
-  return {
-    payload: `event: control\n` + `data:${JSON.stringify(control)}\n\n`,
-    nextCursor,
-  };
-}
-// #endregion docs-sse-control-event
-
-// ============================================================================
-// Long-Poll Headers
-// ============================================================================
-
-export function buildLongPollHeaders(params: {
-  meta: StreamMeta;
-  nextOffsetHeader: string;
-  upToDate: boolean;
-  closedAtTail: boolean;
-  cursor: string | null;
-  writeTimestamp?: number;
-}): Headers {
-  const headers = baseHeaders({
-    "Content-Type": params.meta.content_type,
-    [HEADER_STREAM_NEXT_OFFSET]: params.nextOffsetHeader,
-  });
-  if (params.cursor) headers.set(HEADER_STREAM_CURSOR, params.cursor);
-  if (params.upToDate) headers.set(HEADER_STREAM_UP_TO_DATE, "true");
-  if (params.closedAtTail) headers.set(HEADER_STREAM_CLOSED, "true");
-  if (params.writeTimestamp && params.writeTimestamp > 0) {
-    headers.set(HEADER_STREAM_WRITE_TIMESTAMP, String(params.writeTimestamp));
-  }
-  applyExpiryHeaders(headers, params.meta);
-  return headers;
-}
-
-// ============================================================================
-// Long-Poll Pre-Cache (for write-time cache warming)
-// ============================================================================
-
-/**
- * Build a cacheable long-poll response for the given offset/cursor.
- * Used by the write handler to pre-populate caches.default BEFORE
- * resolving long-poll waiters, so edge Workers in the same colo find
- * the entry on their next cache check.
- *
- * Returns null if no data is available at the offset.
- */
-export async function buildPreCacheResponse(
-  ctx: StreamContext,
-  streamId: string,
-  meta: StreamMeta,
-  offset: number,
-  cursor: string | null,
-): Promise<Response | null> {
-  const read = await ctx.readFromOffset(streamId, meta, offset, MAX_CHUNK_BYTES);
-  if (read.error || !read.hasData) return null;
-
-  const headers = buildLongPollHeaders({
-    meta,
-    nextOffsetHeader: await ctx.encodeOffset(streamId, meta, read.nextOffset),
-    upToDate: read.upToDate,
-    closedAtTail: read.closedAtTail,
-    cursor: generateResponseCursor(cursor),
-    writeTimestamp: read.writeTimestamp,
-  });
-  headers.set("Cache-Control", `public, max-age=${LONG_POLL_CACHE_SECONDS}`);
-  headers.set("ETag", buildEtag(streamId, offset, read.nextOffset, read.closedAtTail));
-  return new Response(read.body, { status: 200, headers });
-}
-
-// ============================================================================
-// Long-Poll Handler
-// ============================================================================
-
-// #region docs-long-poll-setup
-export async function handleLongPoll(
-  ctx: StreamContext,
-  streamId: string,
-  meta: StreamMeta,
-  url: URL,
-): Promise<Response> {
-  const offsetParam = url.searchParams.get("offset");
-  if (!offsetParam) return errorResponse(400, ErrorCode.OFFSET_REQUIRED, "offset is required");
-  let cacheControl = `public, max-age=${LONG_POLL_CACHE_SECONDS}`;
-  let offset: number;
-  if (offsetParam === "now") {
-    offset = meta.tail_offset;
-    cacheControl = "no-store";
-  } else {
-    const resolved = await ctx.resolveOffset(
-      streamId,
-      meta,
-      offsetParam === "-1" ? ZERO_OFFSET : offsetParam,
-    );
-    if (resolved.error) return resolved.error;
-    offset = resolved.offset;
-  }
-
-  if (meta.closed === 1 && offset >= meta.tail_offset) {
-    const headers = buildLongPollHeaders({
-      meta,
-      nextOffsetHeader: await ctx.encodeTailOffset(streamId, meta),
-      upToDate: true,
-      closedAtTail: true,
-      cursor: null,
-    });
-    headers.set("Cache-Control", cacheControl);
-    return new Response(null, { status: 204, headers });
-  }
-  // #endregion docs-long-poll-setup
-
-  // #region docs-long-poll-immediate
-  const initialRead = await ctx.readFromOffset(streamId, meta, offset, MAX_CHUNK_BYTES);
-  if (initialRead.error) return initialRead.error;
-
-  if (initialRead.hasData) {
-    const headers = buildLongPollHeaders({
-      meta,
-      nextOffsetHeader: await ctx.encodeOffset(streamId, meta, initialRead.nextOffset),
-      upToDate: initialRead.upToDate,
-      closedAtTail: initialRead.closedAtTail,
-      cursor: generateResponseCursor(url.searchParams.get("cursor")),
-      writeTimestamp: initialRead.writeTimestamp,
-    });
-    headers.set("Cache-Control", cacheControl);
-    headers.set(
-      "ETag",
-      buildEtag(streamId, offset, initialRead.nextOffset, initialRead.closedAtTail),
-    );
-    return new Response(initialRead.body, { status: 200, headers });
-  }
-  // #endregion docs-long-poll-immediate
-
-  // #region docs-long-poll-wait
-  const doneWait = ctx.timing?.start("longpoll.wait");
-  const timedOut = await ctx.longPoll.waitForData(offset, url.toString(), LONG_POLL_TIMEOUT_MS);
-  doneWait?.();
-  const current = await ctx.getStream(streamId);
-  if (!current) return errorResponse(404, ErrorCode.STREAM_NOT_FOUND, "stream not found");
-
-  if (timedOut) {
-    const headers = buildLongPollHeaders({
-      meta: current,
-      nextOffsetHeader: await ctx.encodeTailOffset(streamId, current),
-      upToDate: true,
-      closedAtTail: current.closed === 1 && current.tail_offset === offset,
-      cursor: generateResponseCursor(url.searchParams.get("cursor")),
-    });
-    headers.set("Cache-Control", "no-store");
-    return new Response(null, { status: 204, headers });
-  }
-
-  const read = await ctx.readFromOffset(streamId, current, offset, MAX_CHUNK_BYTES);
-  if (read.error) return read.error;
-
-  const headers = buildLongPollHeaders({
-    meta: current,
-    nextOffsetHeader: await ctx.encodeOffset(streamId, current, read.nextOffset),
-    upToDate: read.upToDate,
-    closedAtTail: read.closedAtTail,
-    cursor: generateResponseCursor(url.searchParams.get("cursor")),
-    writeTimestamp: read.writeTimestamp,
-  });
-
-  if (!read.hasData) {
-    headers.set("Cache-Control", "no-store");
-    return new Response(null, { status: 204, headers });
-  }
-
-  headers.set("Cache-Control", cacheControl);
-  headers.set("ETag", buildEtag(streamId, offset, read.nextOffset, read.closedAtTail));
-  return new Response(read.body, { status: 200, headers });
-}
-// #endregion docs-long-poll-wait
-
-// ============================================================================
-// SSE Broadcast
-// ============================================================================
-
-// #region docs-broadcast-sse
-export async function broadcastSse(
-  ctx: StreamContext,
-  streamId: string,
-  meta: StreamMeta,
-  contentType: string,
-  payload: ArrayBuffer | null,
-  nextOffset: number,
-  streamClosed: boolean,
-  writeTimestamp: number = 0,
-): Promise<void> {
-  if (!payload) return;
-
-  const nextOffsetHeader = await ctx.encodeOffset(streamId, meta, nextOffset);
-  const entries = Array.from(ctx.sseState.clients.values());
-
-  // FIX-003: Batch broadcast with Promise.allSettled instead of sequential loop
-  for (let i = 0; i < entries.length; i += SSE_BROADCAST_BATCH_SIZE) {
-    const batch = entries.slice(i, i + SSE_BROADCAST_BATCH_SIZE);
-    const results = await Promise.allSettled(
-      batch.map(async (client) => {
-        if (client.closed) return;
-        await writeSseData(client, payload, nextOffsetHeader, true, streamClosed, writeTimestamp);
-        client.offset = nextOffset;
-        if (streamClosed) {
-          await closeSseClient(ctx, client);
-        }
-      }),
-    );
-    for (let j = 0; j < results.length; j++) {
-      if (results[j].status === "rejected") {
-        logWarn(
-          { streamId, clientId: batch[j].id, component: "sse-broadcast" },
-          "SSE broadcast write failed",
-          (results[j] as PromiseRejectedResult).reason,
-        );
-        await closeSseClient(ctx, batch[j]);
-      }
-    }
-  }
-}
-// #endregion docs-broadcast-sse
-
-export async function broadcastSseControl(
-  ctx: StreamContext,
-  streamId: string,
-  meta: StreamMeta,
-  nextOffset: number,
-  streamClosed: boolean,
-  writeTimestamp: number = 0,
-): Promise<void> {
-  const nextOffsetHeader = await ctx.encodeOffset(streamId, meta, nextOffset);
-  const entries = Array.from(ctx.sseState.clients.values());
-
-  for (let i = 0; i < entries.length; i += SSE_BROADCAST_BATCH_SIZE) {
-    const batch = entries.slice(i, i + SSE_BROADCAST_BATCH_SIZE);
-    const results = await Promise.allSettled(
-      batch.map(async (client) => {
-        if (client.closed) return;
-        await writeSseControl(client, nextOffsetHeader, true, streamClosed, writeTimestamp);
-        client.offset = nextOffset;
-        if (streamClosed) {
-          await closeSseClient(ctx, client);
-        }
-      }),
-    );
-    for (let j = 0; j < results.length; j++) {
-      if (results[j].status === "rejected") {
-        logWarn(
-          { streamId, clientId: batch[j].id, component: "sse-broadcast" },
-          "SSE control broadcast write failed",
-          (results[j] as PromiseRejectedResult).reason,
-        );
-        await closeSseClient(ctx, batch[j]);
-      }
-    }
-  }
-}
-
-export async function closeAllSseClients(ctx: StreamContext): Promise<void> {
-  const entries = Array.from(ctx.sseState.clients.values());
-  for (const client of entries) {
-    await closeSseClient(ctx, client);
-  }
-}
-
-async function closeSseClient(ctx: StreamContext, client: SseClient): Promise<void> {
-  if (client.closed) return;
-  client.closed = true;
-  if (client.closeTimer) clearTimeout(client.closeTimer);
-  try {
-    await client.writer.close();
-  } finally {
-    ctx.sseState.clients.delete(client.id);
-  }
-}
-
-async function writeSseData(
-  client: SseClient,
-  payload: ArrayBuffer,
-  nextOffsetHeader: string,
-  upToDate: boolean,
-  streamClosed: boolean,
-  writeTimestamp: number = 0,
-): Promise<void> {
-  const dataEvent = buildSseDataEvent(payload, client.useBase64);
-  const control = buildSseControlEvent({
-    nextOffset: nextOffsetHeader,
-    upToDate,
-    streamClosed,
-    cursor: client.cursor,
-    writeTimestamp,
-  });
-  if (control.nextCursor) client.cursor = control.nextCursor;
-  await client.writer.write(textEncoder.encode(dataEvent + control.payload));
-}
-
-async function writeSseControl(
-  client: SseClient,
-  nextOffsetHeader: string,
-  upToDate: boolean,
-  streamClosed: boolean,
-  writeTimestamp: number = 0,
-): Promise<void> {
-  const control = buildSseControlEvent({
-    nextOffset: nextOffsetHeader,
-    upToDate,
-    streamClosed,
-    cursor: client.cursor,
-    writeTimestamp,
-  });
-  if (control.nextCursor) client.cursor = control.nextCursor;
-  await client.writer.write(textEncoder.encode(control.payload));
-}
-
 // ============================================================================
 // WebSocket Internal Bridge — Message Builders
 // ============================================================================
@@ -558,6 +77,7 @@ export function buildWsDataMessage(payload: ArrayBuffer, useBase64: boolean): Ws
   };
 }
 
+// #region docs-sse-control-event
 export function buildWsControlMessage(params: {
   nextOffset: string;
   upToDate: boolean;
@@ -585,11 +105,13 @@ export function buildWsControlMessage(params: {
 
   return { message: msg, nextCursor };
 }
+// #endregion docs-sse-control-event
 
 // ============================================================================
 // WebSocket Internal Bridge — Upgrade Handler
 // ============================================================================
 
+// #region docs-sse-setup
 export async function handleWsUpgrade(
   ctx: StreamContext,
   streamId: string,
@@ -650,6 +172,7 @@ export async function handleWsUpgrade(
 
   return new Response(null, { status: 101, webSocket: client, headers });
 }
+// #endregion docs-sse-setup
 
 // ============================================================================
 // WebSocket Internal Bridge — Catch-Up + Broadcast
@@ -746,6 +269,7 @@ function sendWsControl(
 // WebSocket Internal Bridge — Broadcast (called from write handlers)
 // ============================================================================
 
+// #region docs-broadcast-sse
 export async function broadcastWebSocket(
   ctx: StreamContext,
   streamId: string,
@@ -792,6 +316,7 @@ export async function broadcastWebSocket(
     }
   }
 }
+// #endregion docs-broadcast-sse
 
 export async function broadcastWebSocketControl(
   ctx: StreamContext,
@@ -835,8 +360,9 @@ export async function broadcastWebSocketControl(
   }
 }
 
-export function closeAllWebSockets(ctx: StreamContext): void {
-  const sockets = ctx.getWebSockets();
+/** Close the sockets behind SSE clients. Long-polls get a proper answer instead. */
+export function closeSseWebSockets(ctx: StreamContext, streamId: string): void {
+  const sockets = ctx.getWebSockets(streamId);
   for (const ws of sockets) {
     try {
       ws.close(1000, "stream deleted");

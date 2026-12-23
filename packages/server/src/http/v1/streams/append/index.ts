@@ -1,6 +1,5 @@
 import { logWarn } from "../../../../log";
-import { LONGPOLL_STAGGER_MS, DO_STORAGE_QUOTA_BYTES_DEFAULT } from "../../../shared/limits";
-import { ZERO_OFFSET } from "../shared/offsets";
+import { DO_STORAGE_QUOTA_BYTES_DEFAULT } from "../../../shared/limits";
 import { validateBodySize } from "../shared/body";
 import {
   HEADER_PRODUCER_EPOCH,
@@ -14,13 +13,8 @@ import { HttpError, ErrorCode } from "../../../shared/errors";
 import { evaluateProducer } from "../shared/producer";
 import { validateStreamSeq, buildClosedConflict } from "../shared/close";
 import { buildAppendBatch } from "../../../../storage/stream-do/append-batch";
-import {
-  broadcastSse,
-  broadcastSseControl,
-  broadcastWebSocket,
-  broadcastWebSocketControl,
-  buildPreCacheResponse,
-} from "../realtime/handlers";
+import { broadcastWebSocket, broadcastWebSocketControl } from "../realtime/handlers";
+import { wakeLongPolls } from "../realtime/long-poll";
 import type { StreamContext } from "../types";
 import type { StreamSubscribersDO } from "../../estuary/stream-subscribers-do";
 
@@ -313,10 +307,9 @@ export async function appendStream(
     }
 
     // Notify waiters
-    ctx.longPoll.notifyAll();
+    await wakeLongPolls(ctx, streamId);
 
-    // Notify SSE and WebSocket clients that the stream closed
-    await broadcastSseControl(ctx, streamId, meta, meta.tail_offset, true);
+    // Tell SSE clients (each behind an edge WebSocket) that the stream closed
     await broadcastWebSocketControl(ctx, streamId, meta, meta.tail_offset, true);
 
     // Record metrics
@@ -358,39 +351,7 @@ export async function appendStream(
 
   // (Producer dedup already handled above — skip old step 4)
 
-  // 5. Pre-cache optimization (before write)
-  // Pre-cache responses for long-poll waiters before executing the write
-  const waiterUrls = ctx.longPoll.getReadyWaiterUrls(meta.tail_offset);
-  for (const waiterUrl of waiterUrls) {
-    try {
-      const parsedUrl = new URL(waiterUrl);
-      const offsetParam = parsedUrl.searchParams.get("offset");
-      const cursor = parsedUrl.searchParams.get("cursor");
-      if (!offsetParam) continue;
-
-      const resolved = await ctx.resolveOffset(
-        streamId,
-        meta,
-        offsetParam === "-1" ? ZERO_OFFSET : offsetParam,
-      );
-      if (resolved.error) continue;
-
-      const preCacheResp = await buildPreCacheResponse(
-        ctx,
-        streamId,
-        meta,
-        resolved.offset,
-        cursor,
-      );
-      if (preCacheResp) {
-        await caches.default.put(waiterUrl, preCacheResp);
-      }
-    } catch (e) {
-      logWarn({ streamId, waiterUrl, component: "pre-cache" }, "pre-cache build/store failed", e);
-    }
-  }
-
-  // 6. Build append batch
+  // 5. Build append batch
   const doneBuild = ctx.timing?.start("append.build");
   const batch = await buildAppendBatch(ctx.storage, streamId, meta.content_type, payload, {
     streamSeq,
@@ -408,28 +369,17 @@ export async function appendStream(
     );
   }
 
-  // 7. Execute batch atomically
+  // 6. Execute batch atomically
   const doneBatch = ctx.timing?.start("append.batch");
   await ctx.storage.batch(batch.statements);
   doneBatch?.();
 
-  // 8. Notify long-poll waiters
-  ctx.longPoll.notify(batch.newTailOffset, LONGPOLL_STAGGER_MS);
+  // 7. Notify long-poll waiters
+  await wakeLongPolls(ctx, streamId);
 
-  // 9. Broadcast to live clients
+  // 8. Broadcast to live clients
   const writeTimestamp = Date.now();
   const doneBroadcast = ctx.timing?.start("do.broadcast");
-
-  await broadcastSse(
-    ctx,
-    streamId,
-    meta,
-    meta.content_type,
-    batch.ssePayload,
-    batch.newTailOffset,
-    closeStream,
-    writeTimestamp,
-  );
 
   await broadcastWebSocket(
     ctx,
@@ -444,10 +394,10 @@ export async function appendStream(
 
   doneBroadcast?.();
 
-  // 10. Schedule segment rotation
+  // 9. Schedule segment rotation
   ctx.state.waitUntil(ctx.rotateSegment(streamId, { force: closeStream }));
 
-  // 11. Record metrics
+  // 10. Record metrics
   if (payload.length > 0 && ctx.env.METRICS) {
     ctx.env.METRICS.writeDataPoint({
       indexes: [streamId],
@@ -464,7 +414,7 @@ export async function appendStream(
     });
   }
 
-  // 12. Trigger fanout to subscribers (fire-and-forget)
+  // 11. Trigger fanout to subscribers (fire-and-forget)
   //
   // If this stream has subscribers, fan out the message to all estuary streams.
   // This is done asynchronously via waitUntil so it doesn't block the append response.
@@ -473,7 +423,7 @@ export async function appendStream(
     triggerFanout(ctx, streamId, payload, meta.content_type);
   }
 
-  // 13. Build response headers
+  // 12. Build response headers
   const nextOffsetHeader = await ctx.encodeOffset(streamId, meta, batch.newTailOffset);
   const headers = baseHeaders({
     [HEADER_STREAM_NEXT_OFFSET]: nextOffsetHeader,

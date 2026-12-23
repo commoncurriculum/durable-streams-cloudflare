@@ -96,14 +96,10 @@ Client (POST /v1/stream/project/stream with body)
 │     await this.storage.batch(batch.statements);            │
 │                                                             │
 │     // 4. Notify live readers                              │
-│     this.longPoll.notify(batch.newTailOffset, 0);          │
+│     await wakeLongPolls(ctx, streamId);                    │
 │                                                             │
-│     // 5. Broadcast to SSE/WebSocket if any connected      │
-│     if (this.sseState.clients.size > 0 ||                  │
-│         this.ctx.getWebSockets().length > 0) {             │
-│       await broadcastSse(...);                             │
-│       await broadcastWebSocket(...);                       │
-│     }                                                       │
+│     // 5. Broadcast to SSE clients (edge WebSockets)       │
+│     await broadcastWebSocket(...);                         │
 │                                                             │
 │     // 6. Schedule rotation                                │
 │     this.ctx.waitUntil(rotateSegment(...));                │
@@ -135,7 +131,7 @@ StreamDO.appendToStream()
   ↓ getStream (validate)
   ↓ buildAppendBatch (build SQL)
   ↓ storage.batch (write SQLite)
-  ↓ longPoll.notify (wake waiters)
+  ↓ wakeLongPolls (wake waiters)
   ↓ broadcast (if live readers)
   ↓ rotateSegment (background)
   ↓ return { tailOffset }
@@ -205,13 +201,9 @@ async appendToStream(streamId, payload) {
       this.storage, streamId, meta.content_type, payload, {}
     );
     await this.storage.batch(batch.statements);
-    this.longPoll.notify(batch.newTailOffset, 0);
+    await wakeLongPolls(ctx, streamId);
 
-    if (this.sseState.clients.size > 0 ||
-        this.ctx.getWebSockets().length > 0) {
-      await broadcastSse(...);
-      await broadcastWebSocket(...);
-    }
+    await broadcastWebSocket(...);
 
     this.ctx.waitUntil(rotateSegment(...));
 
