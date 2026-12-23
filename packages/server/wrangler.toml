@@ -53,6 +53,7 @@ dead_letter_queue = "subscription-fanout-dlq"
 # SEGMENT_MAX_MESSAGES = "1000"
 # SEGMENT_MAX_BYTES = "4194304"
 # LONG_POLL_TIMEOUT_MS = "25000"
+# LONG_POLL_BATCH_MS = "5000"
 # Comma-separated CORS origins allowed for ALL projects (in addition to per-project origins)
 # CORS_ORIGINS = "https://admin.example.com,https://dashboard.example.com"
 ESTUARY_TTL_SECONDS = "86400"

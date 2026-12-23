@@ -3,8 +3,8 @@ export {
   buildSseDataEvent,
   broadcastWebSocket,
   broadcastWebSocketControl,
-  closeAllWebSockets,
+  closeSseWebSockets,
 } from "./handlers";
 export type { WsDataMessage, WsControlMessage, WsAttachment } from "./handlers";
 export { generateCursor, generateResponseCursor } from "./cursor";
-export { handleLongPoll, wakeLongPolls } from "./long-poll";
+export { answerLongPoll, handleLongPoll, wakeLongPolls } from "./long-poll";

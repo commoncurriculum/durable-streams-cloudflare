@@ -52,14 +52,38 @@ Client <── SSE ──── Edge Worker <── WebSocket (Hibernation API) 
 - Write arrives → DO wakes for ~10ms → broadcasts WS message → sleeps
 - **~100x cost reduction** vs SSE directly to DO
 
-Long-poll uses the same bridge: the edge worker holds the client's request, and the DO keeps only a hibernatable WebSocket. What remains is one Worker request and one DO request per poll. At list prices, 1,000 readers polling 8 hours a day, 22 days a month, each on their own stream:
+Long-poll uses the same bridge: the edge worker holds the client's request, and the DO keeps only a hibernatable WebSocket. When data arrives, the edge worker waits `LONG_POLL_BATCH_MS` (default 5s) for more and then answers with all of it, so a busy stream costs each reader at most one poll per 5 seconds.
 
-| Stream | Polls per month | Worker + DO requests |
-|--------|-----------------|----------------------|
-| Quiet (25s idle polls) | 25M | about $10 |
-| 1 write per second | 634M | about $285 |
+## What Channels and Updates Cost
 
-These are estimates, not measurements. A busy stream stays expensive because every write ends every reader's poll. SSE avoids that.
+`test/unit/http/v1/streams/realtime/billed-operations.test.ts` counts every billed operation against the real bindings, and fails when a count changes. At list prices:
+
+| Billed item | Price | Per update | Per poll |
+|-------------|-------|------------|----------|
+| Worker request | $0.30/M | 1 | 1 |
+| DO request | $0.15/M | 2 (the stream, and its subscriber list) | 1, plus 1 WebSocket message (1/20) |
+| KV read | $0.50/M | 1 | 1 at most, 0 if the worker saw the project in the last 10s |
+| SQLite row written | $1.00/M | 4.003, including moving it to R2 | 0 |
+| R2 write | $4.50/M | 0.001 | 0 |
+| Worker CPU (2 ms allowed) | $0.02/M ms | $0.04/M | $0.04/M |
+| DO duration (2 × 10 ms allowed) | $12.50/M GB-s | $0.03/M | $0.03/M |
+| **Total per million** | | **$5.18** | **$1.03** |
+
+CPU and duration are the only allowances. They are 1% and 7% of the totals.
+
+A reader polls at most `min(720, 144 + updates)` times an hour: every 25 seconds when idle, one more for each update, and never more than once per 5 seconds, as long as 5 seconds of updates fit in one 256 KB response. So, for one reader per channel, 8 hours a day, 22 days a month:
+
+| Channels | Updates per channel | Updates cost | Polls cost | **Total per month** |
+|----------|---------------------|--------------|------------|---------------------|
+| 1,000 | none | $0 | $26 | **$26** |
+| 1,000 | 12 per hour | $11 | $28 | **$39** |
+| 1,000 | 60 per hour | $55 | $37 | **$92** |
+| 1,000 | 1 every 5 seconds | $656 | $130 | **$787** |
+| 1,000 | 1 per second | $3,282 | $130 (was $678 without batching) | **$3,412** |
+
+Costs scale linearly with channels. More readers on a channel multiply only the polls. These are upper limits: they ignore the included monthly usage, which other Workers on the account share. They leave out the $5 plan, stored data, fan-out to subscribers, and exporting logs and traces.
+
+On a busy stream the updates cost far more than the reads. Sending several messages in one append is the way to cut that.
 
 ## Worker Request Cost Dominance
 
@@ -194,22 +218,22 @@ The subscription layer (Chapter 9) introduces its own cost-generating components
 **Fan-out cost amplification**: Each publish to a stream with N subscribers generates:
 - 1 SubscriptionDO request (read subscriber list)
 - 1 core `postStream` RPC per subscriber (N total) — each is a DO request on the core side
-- N SQLite row writes on core (one `ops` insert + one `stream_meta` update per session stream)
+- 4N SQLite rows written on core (see below)
 
 At 100 subscribers and 1,000 publishes/day:
 - SubscriptionDO: 1,000 requests/day
 - Core DO (fanout): 100,000 requests/day = 3M/month = **$0.45/month**
-- SQLite writes: 200,000 rows/day = 6M/month = **$6.00/month**
+- SQLite writes: 400,000 rows/day = 12M/month = **$12.00/month**
 
 ### SQLite Row Write Costs
 
-Each append to a stream writes 2 rows: one `ops` insert and one `stream_meta` update. At $1.00/M rows written:
+Each append to a stream is billed as 4 rows: the `ops` insert, its index entry, the `stream_meta` update, and the later delete when the message moves to R2. At $1.00/M rows written, counting 30 days of 24 hours:
 
 | Scenario | Writes/month | SQLite cost |
 |----------|-------------|-------------|
-| 1 stream, 1 write/sec | 5.2M rows | $5.20 |
-| 100 streams, 1 write/sec each | 520M rows | $520 |
-| + fanout to 10 subscribers each | 5.72B rows | $5,720 |
+| 1 stream, 1 write/sec | 10.4M rows | $10.40 |
+| 100 streams, 1 write/sec each | 1.04B rows | $1,040 |
+| + fanout to 10 subscribers each | 11.4B rows | $11,400 |
 
 Fan-out amplifies SQLite writes because each subscriber's session stream gets its own append. This is the most significant cost multiplier for high-subscriber-count deployments, though it only matters at scales well beyond the target use case (1-10 subscribers per stream for the text editor).
 

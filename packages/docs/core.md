@@ -229,7 +229,15 @@ If no data available, hand the edge worker a hibernatable WebSocket. It waits up
 
 <<< @/../core/src/http/v1/streams/realtime/long-poll.ts#docs-long-poll-wake
 
-Each socket stores its offset. When new data arrives, `wakeLongPolls()` sends each waiter its response.
+Each socket stores its offset. When new data arrives, `wakeLongPolls()` tells each waiting edge worker that it is ready.
+
+---
+
+# 5. Answering
+
+<<< @/../core/src/http/v1/streams/realtime/long-poll.ts#docs-long-poll-answer
+
+The edge worker gathers more data for `LONG_POLL_BATCH_MS` (default 5s), then asks for all of it at once.
 
 ---
 
@@ -254,6 +262,9 @@ sequenceDiagram
 
         alt Writer arrives
             Note over DO: POST /v1/stream/abc
+            DO->>E: Ready
+            Note over E: Gathers more for 5s
+            E->>DO: Answer, please
             DO->>E: Response over the WebSocket
             E-->>C: 200 + data
         else Timeout
@@ -357,7 +368,7 @@ DELETE cascades through all storage layers: SQLite ops → R2 segments.
 When a stream is deleted, both long-poll waiters and SSE clients are notified immediately:
 
 - `wakeLongPolls()` answers all waiting clients
-- `closeAllWebSockets()` closes the sockets behind SSE connections
+- `closeSseWebSockets()` closes the sockets behind SSE connections
 
 ---
 
@@ -375,7 +386,7 @@ sequenceDiagram
     DO->>SQL: listSegments()
     DO->>SQL: deleteStreamData()
     DO->>DO: wakeLongPolls()
-    DO->>DO: closeAllWebSockets()
+    DO->>DO: closeSseWebSockets()
 
     Note over DO: Background cleanup
     DO-->>R2: Delete segment objects

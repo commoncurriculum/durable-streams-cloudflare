@@ -31,7 +31,7 @@ The DO handler (`packages/core/src/http/handlers/realtime.ts`, `handleLongPoll`)
 
 1. Reads data at the requested offset
 2. If data exists immediately, returns **200** with the data
-3. If no data exists (client is at the tail), returns a hibernatable WebSocket, and the edge worker waits up to 25 seconds (`LONG_POLL_TIMEOUT_MS`) while the DO sleeps
+3. If no data exists (client is at the tail), returns a hibernatable WebSocket, and the edge worker waits up to 25 seconds (`LONG_POLL_TIMEOUT_MS`) while the DO sleeps. When data arrives, it gathers more for 5 seconds (`LONG_POLL_BATCH_MS`) and answers with all of it
 4. If data arrives during the wait, returns **200** with the data
 5. If the wait times out with no data, the edge worker returns **204** (no content)
 

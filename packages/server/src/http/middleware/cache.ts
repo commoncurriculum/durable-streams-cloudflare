@@ -54,6 +54,14 @@ export async function lookupEdgeCache(
 }
 
 /**
+ * Streams known to have a reader key, so that not caching them costs one KV read
+ * per isolate instead of one per response. A stale entry is harmless: the
+ * response just isn't cached.
+ */
+const streamsWithReaderKey = new Set<string>();
+const MAX_REMEMBERED_STREAMS = 10_000;
+
+/**
  * Store a cacheable 200 response in the edge cache. Returns true if stored.
  *
  * Caches mid-stream reads (immutable data) and long-poll reads (cursor rotation
@@ -77,8 +85,13 @@ export async function storeInEdgeCache(
   // Without this guard, an authenticated client without ?rk would populate
   // a cache entry at a guessable URL that anyone could then hit.
   if (!url.searchParams.has("rk")) {
+    if (streamsWithReaderKey.has(url.pathname)) return false;
     try {
-      if ((await loadStreamMeta())?.readerKey) return false;
+      if ((await loadStreamMeta())?.readerKey) {
+        if (streamsWithReaderKey.size >= MAX_REMEMBERED_STREAMS) streamsWithReaderKey.clear();
+        streamsWithReaderKey.add(url.pathname);
+        return false;
+      }
     } catch (e) {
       // Caching is best effort, so a failed lookup must not fail the read.
       logWarn({ cacheUrl, component: "edge-cache" }, "stream metadata lookup failed", e);

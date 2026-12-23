@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { DurableObject } from "cloudflare:workers";
 import { logError } from "../../../log";
-import { LONG_POLL_TAG } from "./realtime/long-poll";
+import { LONG_POLL_TAG, answerLongPoll } from "./realtime/long-poll";
 import { StreamDoStorage } from "../../../storage/stream-do";
 import type { StreamMeta } from "../../../storage/stream-do";
 import { parseStreamPathFromUrl } from "../../shared/stream-path";
@@ -32,12 +32,27 @@ export class StreamDO extends DurableObject<StreamEnv> {
   private storage: StreamDoStorage;
   private readPath: ReadPath;
   private rotating = false;
+  private streamContext: StreamContext;
   private app: Hono<DoAppEnv>;
 
   constructor(ctx: DurableObjectState, env: StreamEnv) {
     super(ctx, env);
     this.storage = new StreamDoStorage(ctx.storage);
     this.readPath = new ReadPath(env, this.storage);
+    this.streamContext = {
+      state: this.ctx,
+      env: this.env,
+      storage: this.storage,
+      getStream: (sid) => this.getStream(sid),
+      resolveOffset: (sid, meta, offsetParam) =>
+        resolveOffsetParam(this.storage, sid, meta, offsetParam),
+      encodeOffset: (sid, meta, offset) => encodeStreamOffset(this.storage, sid, meta, offset),
+      encodeTailOffset: (sid, meta) => encodeTailOffset(this.storage, sid, meta),
+      readFromOffset: (sid, meta, offset, maxChunkBytes) =>
+        this.readPath.readFromOffset(sid, meta, offset, maxChunkBytes),
+      rotateSegment: (sid, options) => this.rotateSegment(sid, options),
+      getWebSockets: (tag) => this.ctx.getWebSockets(tag),
+    };
     this.app = this.createApp();
     ctx.blockConcurrencyWhile(async () => {
       this.storage.initSchema();
@@ -59,21 +74,7 @@ export class StreamDO extends DurableObject<StreamEnv> {
 
     // Build StreamContext for each request
     app.use("*", async (c, next) => {
-      c.set("streamContext", {
-        state: this.ctx,
-        env: this.env,
-        storage: this.storage,
-        getStream: (sid) => this.getStream(sid),
-        resolveOffset: (sid, meta, offsetParam) =>
-          resolveOffsetParam(this.storage, sid, meta, offsetParam),
-        encodeOffset: (sid, meta, offset) => encodeStreamOffset(this.storage, sid, meta, offset),
-        encodeTailOffset: (sid, meta) => encodeTailOffset(this.storage, sid, meta),
-        readFromOffset: (sid, meta, offset, maxChunkBytes) =>
-          this.readPath.readFromOffset(sid, meta, offset, maxChunkBytes),
-        rotateSegment: (sid, options) => this.rotateSegment(sid, options),
-        getWebSockets: (tag) => this.ctx.getWebSockets(tag),
-      });
-
+      c.set("streamContext", this.streamContext);
       await next();
     });
 
@@ -204,8 +205,9 @@ export class StreamDO extends DurableObject<StreamEnv> {
   }
 
   // Hibernation API handlers
-  webSocketMessage(_ws: WebSocket, _message: string | ArrayBuffer): void {
-    // Reserved for future use
+  /** Only long-polls send messages, and only to ask for their answer. */
+  async webSocketMessage(ws: WebSocket, _message: string | ArrayBuffer): Promise<void> {
+    await answerLongPoll(this.streamContext, ws);
   }
 
   webSocketClose(ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): void {

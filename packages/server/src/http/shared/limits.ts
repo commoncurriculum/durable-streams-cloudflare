@@ -11,6 +11,14 @@ export const SSE_RECONNECT_MS = 55_000;
  * Override with the LONG_POLL_TIMEOUT_MS variable.
  */
 export const LONG_POLL_TIMEOUT_MS_DEFAULT = 25_000;
+/**
+ * Once a waiting long-poll has something to return, how long it gathers more
+ * first. Every answer costs the reader another billed poll, so on a busy stream
+ * this sets the price: at most one poll per reader in this time, however many
+ * writes there are. It is also how late a message can arrive.
+ * Override with the LONG_POLL_BATCH_MS variable. 0 turns it off.
+ */
+export const LONG_POLL_BATCH_MS_DEFAULT = 5_000;
 export const LONG_POLL_CACHE_SECONDS = 20;
 /**
  * How long an isolate reuses a project's config for stream reads, to save a KV

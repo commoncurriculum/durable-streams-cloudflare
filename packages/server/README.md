@@ -284,12 +284,13 @@ See the [Durable Streams protocol spec](https://github.com/electric-sql/durable-
 
 ### Environment Variables
 
-| Variable               | Default   | Description                                 |
-| ---------------------- | --------- | ------------------------------------------- |
-| `DEBUG_TIMING`         | `0`       | Set to `1` to emit `Server-Timing` headers  |
-| `SEGMENT_MAX_MESSAGES` | `1000`    | Max messages per R2 segment before rotation |
-| `SEGMENT_MAX_BYTES`    | `4194304` | Max bytes per R2 segment before rotation    |
-| `LONG_POLL_TIMEOUT_MS` | `25000`   | How long an idle long-poll waits before 204 |
+| Variable               | Default   | Description                                                                                                        |
+| ---------------------- | --------- | ------------------------------------------------------------------------------------------------------------------ |
+| `DEBUG_TIMING`         | `0`       | Set to `1` to emit `Server-Timing` headers                                                                         |
+| `SEGMENT_MAX_MESSAGES` | `1000`    | Max messages per R2 segment before rotation                                                                        |
+| `SEGMENT_MAX_BYTES`    | `4194304` | Max bytes per R2 segment before rotation                                                                           |
+| `LONG_POLL_TIMEOUT_MS` | `25000`   | How long an idle long-poll waits before 204                                                                        |
+| `LONG_POLL_BATCH_MS`   | `5000`    | How long a long-poll gathers more data once some arrives, which caps what a busy stream costs. `0` answers at once |
 
 ### Wrangler Bindings
 

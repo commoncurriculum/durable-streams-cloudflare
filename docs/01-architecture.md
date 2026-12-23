@@ -287,7 +287,7 @@ type WsAttachment = {
 
 ### Long-Poll
 
-The edge worker holds waiting long-polls, not the DO (`src/http/middleware/long-poll-bridge.ts`). A DO with a pending request can't hibernate and is billed for the whole wait, so the DO only keeps a hibernatable WebSocket per waiting request. 200 responses include `Cache-Control: public, max-age=20`; 204 timeout responses include `Cache-Control: no-store`. DO-level in-flight coalescing and a recent-read cache (100ms TTL, auto-invalidated by `meta.tail_offset`) deduplicate concurrent requests.
+The edge worker holds waiting long-polls, not the DO (`src/http/middleware/long-poll-bridge.ts`). A DO with a pending request can't hibernate and is billed for the whole wait, so the DO only keeps a hibernatable WebSocket per waiting request. When data arrives, the DO says so, and the edge worker gathers more for `LONG_POLL_BATCH_MS` (default 5s) before it asks for the answer. 200 responses include `Cache-Control: public, max-age=20`; 204 timeout responses include `Cache-Control: no-store`. DO-level in-flight coalescing and a recent-read cache (100ms TTL, auto-invalidated by `meta.tail_offset`) deduplicate concurrent requests.
 
 ### DO Hibernation
 

@@ -10,7 +10,6 @@ import { Hono } from "hono";
 import { SignJWT } from "jose";
 import { createEdgeCacheMiddleware } from "../../../../../../src/http/middleware/edge-cache";
 import { bridgeLongPollViaWebSocket } from "../../../../../../src/http/middleware/long-poll-bridge";
-import type { ReadPath } from "../../../../../../src/http/v1/streams/read/path";
 import { wakeLongPolls } from "../../../../../../src/http/v1/streams/realtime/long-poll";
 import type { StreamContext } from "../../../../../../src/http/v1/streams/types";
 import type { StreamDoStorage } from "../../../../../../src/storage/stream-do";
@@ -27,7 +26,7 @@ describe("long-poll waiting", () => {
   let app: ReturnType<typeof createStreamWorker>["app"];
   let token: string;
 
-  async function request(path: string, init: RequestInit = {}, timeoutMs = 10_000) {
+  async function request(path: string, init: RequestInit = {}, timeoutMs = 10_000, batchMs = 0) {
     const ctx = createExecutionContext();
     const response = await app.request(
       `/v1/stream/${project}/${path}`,
@@ -35,7 +34,7 @@ describe("long-poll waiting", () => {
         ...init,
         headers: { "Content-Type": "text/plain", Authorization: `Bearer ${token}` },
       },
-      { ...env, LONG_POLL_TIMEOUT_MS: String(timeoutMs) },
+      { ...env, LONG_POLL_TIMEOUT_MS: String(timeoutMs), LONG_POLL_BATCH_MS: String(batchMs) },
       ctx,
     );
     const body = await response.arrayBuffer();
@@ -213,37 +212,119 @@ describe("long-poll waiting", () => {
     expect(result.text).toBe("world");
   });
 
-  it("answers a poll once when two wakes overlap", async () => {
+  it("notifies a poll once when two wakes overlap", async () => {
     const tail = await createStream("s", "hello");
     const poll = request(`s?offset=${tail}&live=long-poll`);
     await waitForSockets("s", 1);
 
     const sent = await runInDurableObject(stub("s"), async (instance, state) => {
-      const { storage, readPath } = instance as unknown as {
-        storage: StreamDoStorage;
-        readPath: ReadPath;
-      };
+      const { streamContext } = instance as unknown as { streamContext: StreamContext };
       const [ws] = state.getWebSockets("long-poll");
-      let answers = 0;
+      let messages = 0;
       const send = ws.send.bind(ws);
       ws.send = (data) => {
-        if (typeof data === "string") answers += 1;
+        messages += 1;
         send(data);
       };
       const id = `${project}/s`;
-      const meta = await storage.getStream(id);
-      const ctx = {
-        getWebSockets: () => [ws],
-        getStream: async () => ({ ...meta!, closed: 1 }),
-        readFromOffset: readPath.readFromOffset.bind(readPath),
-        encodeOffset: async () => tail,
-      } as unknown as StreamContext;
-      await Promise.all([wakeLongPolls(ctx, id), wakeLongPolls(ctx, id)]);
-      return answers;
+      const closed = { ...(await streamContext.getStream(id))!, closed: 1 };
+      const ctx = { ...streamContext, getStream: async () => closed };
+      await Promise.all([wakeLongPolls(ctx, id, [ws]), wakeLongPolls(ctx, id, [ws])]);
+      return messages;
     });
 
     expect(sent).toBe(1);
     expect((await poll).status).toBe(204);
+  });
+
+  describe("batching", () => {
+    const append = (body: string) => request("s", { method: "POST", body });
+
+    it("answers once with every message that arrives while it gathers", async () => {
+      const tail = await createStream("s", "hello");
+      const started = Date.now();
+      const poll = request(`s?offset=${tail}&live=long-poll`, {}, 10_000, 600);
+      await waitForSockets("s", 1);
+      for (const body of ["a", "b", "c"]) {
+        await append(body);
+        await scheduler.wait(100);
+      }
+
+      const result = await poll;
+      expect(result.text).toBe("abc");
+      expect(result.headers.get("Stream-Up-To-Date")).toBe("true");
+      expect(Date.now() - started).toBeGreaterThanOrEqual(600);
+    });
+
+    it("lets the object hibernate while messages gather", async () => {
+      const tail = await createStream("s", "hello");
+      const poll = request(`s?offset=${tail}&live=long-poll`, {}, 10_000, 1000);
+      await waitForSockets("s", 1);
+      await append("a");
+      await evictDurableObject(stub("s"));
+      await append("b");
+      expect((await poll).text).toBe("ab");
+    });
+
+    it("also gathers when a write lands between two polls", async () => {
+      const tail = await createStream("s", "hello");
+      await append("a");
+      const poll = request(`s?offset=${tail}&live=long-poll&cursor=1`, {}, 10_000, 600);
+      await waitForSockets("s", 1);
+      await append("b");
+      expect((await poll).text).toBe("ab");
+    });
+
+    it("answers a client that is catching up at once", async () => {
+      const tail = await createStream("s", "hello");
+      await append("a");
+      // No cursor: this client has not been following the stream.
+      const first = await request(`s?offset=${tail}&live=long-poll`, {}, 10_000, 5000);
+      expect(first.text).toBe("a");
+
+      // With a cursor, but more than one read behind.
+      await append("x".repeat(200 * 1024));
+      await append("x".repeat(200 * 1024));
+      const started = Date.now();
+      const behind = await request(`s?offset=${tail}&live=long-poll&cursor=1`, {}, 10_000, 5000);
+      expect(behind.status).toBe(200);
+      expect(behind.headers.get("Stream-Up-To-Date")).toBeNull();
+      expect(Date.now() - started).toBeLessThan(3000);
+    });
+
+    it("answers by the poll timeout even if it would gather for longer", async () => {
+      const tail = await createStream("s", "hello");
+      const poll = request(`s?offset=${tail}&live=long-poll`, {}, 800, 60_000);
+      await waitForSockets("s", 1);
+      await append("a");
+      expect((await poll).text).toBe("a");
+    });
+
+    it("does not gather once the stream is gone, because nothing more will come", async () => {
+      const tail = await createStream("s", "hello");
+      const started = Date.now();
+      const poll = request(`s?offset=${tail}&live=long-poll`, {}, 10_000, 5000);
+      await waitForSockets("s", 1);
+      await request("s", { method: "DELETE" });
+      expect((await poll).status).toBe(404);
+      expect(Date.now() - started).toBeLessThan(3000);
+    });
+
+    it("reports a message and a close together", async () => {
+      const tail = await createStream("s", "hello");
+      const poll = request(`s?offset=${tail}&live=long-poll`, {}, 10_000, 500);
+      await waitForSockets("s", 1);
+      await append("a");
+      await runInDurableObject(stub("s"), (instance) =>
+        instance.routeStreamRequest(
+          `${project}/s`,
+          new Request("https://do/", { method: "POST", headers: { "Stream-Closed": "true" } }),
+        ),
+      );
+      const result = await poll;
+      expect(result.text).toBe("a");
+      expect(result.headers.get("Stream-Closed")).toBe("true");
+    });
   });
 
   it("outlives a client that disconnects, for readers sharing its request", async () => {
@@ -252,7 +333,7 @@ describe("long-poll waiting", () => {
     const poll = app.request(
       `/v1/stream/${project}/s?offset=${tail}&live=long-poll`,
       { headers: { Authorization: `Bearer ${token}` } },
-      { ...env, LONG_POLL_TIMEOUT_MS: "10000" },
+      { ...env, LONG_POLL_TIMEOUT_MS: "10000", LONG_POLL_BATCH_MS: "0" },
       ctx,
     );
     await waitForSockets("s", 1);
@@ -320,58 +401,30 @@ describe("long-poll waiting", () => {
     await bridgeLongPollViaWebSocket(
       stub,
       new Request("https://edge.test/?live=long-poll", { signal: client.signal }),
-      undefined,
+      {},
     );
     client.abort();
     expect(forwarded!.signal.aborted).toBe(false);
   });
 
-  it("never delivers half an answer when the poll times out", async () => {
-    const frames: (string | ArrayBuffer)[] = [];
-    const socket = {
-      send: (frame: string | ArrayBuffer) => frames.push(frame),
-      close: () => {},
-      deserializeAttachment: () => ({ offset: 5, cursor: null, cacheControl: "no-store" }),
-      serializeAttachment: () => {},
-    } as unknown as WebSocket;
-
-    const tail = await createStream("s", "hello");
-    await request("s", { method: "POST", body: "world" });
-    await runInDurableObject(stub("s"), async (instance) => {
-      const { storage, readPath } = instance as unknown as {
-        storage: StreamDoStorage;
-        readPath: ReadPath;
-      };
-      await wakeLongPolls(
-        {
-          getStream: (id: string) => storage.getStream(id),
-          readFromOffset: readPath.readFromOffset.bind(readPath),
-          encodeOffset: async () => "next",
-        } as unknown as StreamContext,
-        `${project}/s`,
-        [socket],
-      );
-    });
-    expect(frames).toHaveLength(2);
-
-    // Only the first of the two frames reaches the edge before the timeout.
+  it("never delivers half an answer when the object goes quiet", async () => {
     const pair = new WebSocketPair();
     pair[1].accept();
-    pair[1].send(frames[0]);
+    pair[1].send(new TextEncoder().encode("world"));
     const response = await bridgeLongPollViaWebSocket(
       {
         fetch: async () =>
           new Response(null, {
             status: 101,
             webSocket: pair[0],
-            headers: { "Stream-Next-Offset": tail },
+            headers: { "Stream-Next-Offset": "tail" },
           }),
       } as unknown as Parameters<typeof bridgeLongPollViaWebSocket>[0],
       new Request("https://edge.test/"),
-      "50",
+      { LONG_POLL_TIMEOUT_MS: "50" },
     );
     expect(response.status).toBe(204);
-    expect(response.headers.get("Stream-Next-Offset")).toBe(tail);
+    expect(response.headers.get("Stream-Next-Offset")).toBe("tail");
   });
 
   it("asks the client to poll again when the socket drops", async () => {

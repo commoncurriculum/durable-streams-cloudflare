@@ -24,6 +24,10 @@ import { generateResponseCursor } from "./cursor";
 // new data it hands the edge worker (middleware/long-poll-bridge.ts) a
 // hibernatable WebSocket and goes to sleep. An object that waited itself would
 // stay awake, and billed, for the whole poll.
+//
+// When data arrives, the object only says so. The edge worker lets more data
+// gather, then asks for all of it at once, because each answer costs the reader
+// another billed poll.
 
 /** Tags the sockets that hold waiting long-polls, apart from SSE sockets. */
 export const LONG_POLL_TAG = "long-poll";
@@ -32,22 +36,25 @@ const LONG_POLL_RETRY_AFTER_SECONDS = 5;
 
 /** What a waiting socket needs to be answered. Survives hibernation. */
 type LongPollWaiter = {
+  streamId: string;
   offset: number;
   cursor: string | null;
   cacheControl: string;
+  /** The edge worker knows there is data, and will ask for it. */
+  notified: boolean;
 };
 
 /**
- * The answer to a waiting edge worker: the body, if there is one, as a binary
- * frame, then this as a text frame, then a close. This goes last, so an answer
- * that has arrived is always complete.
+ * What the object sends to the edge worker, as text frames.
+ *
+ * `ready`: there is an answer. The edge worker sends any message to get it.
+ * `final` means that the stream is closed or gone, so no more data will come.
+ * `answer`: the answer. Its body, if it has one, is the binary frame before it,
+ * so an answer that has arrived is always complete.
  */
-export type LongPollAnswer = {
-  status: number;
-  headers: [string, string][];
-  /** How long the edge worker holds the response, to spread out reconnects. */
-  delayMs: number;
-};
+export type LongPollMessage =
+  | { type: "ready"; staggerMs: number; final: boolean }
+  | { type: "answer"; status: number; headers: [string, string][] };
 
 export function buildLongPollHeaders(params: {
   meta: StreamMeta;
@@ -101,8 +108,8 @@ async function readLongPollResponse(
 }
 
 /**
- * Answer straight away when there is something to say. Otherwise return a 101
- * whose headers are the 204 to send if nothing arrives in time.
+ * Answer straight away when the client has catching up to do. Otherwise return
+ * a 101 whose headers are the 204 to send if nothing arrives in time.
  */
 // #region docs-long-poll-setup
 export async function handleLongPoll(
@@ -143,12 +150,20 @@ export async function handleLongPoll(
 
   // #region docs-long-poll-immediate
   const waiter: LongPollWaiter = {
+    streamId,
     offset,
     cursor: url.searchParams.get("cursor"),
     cacheControl,
+    notified: false,
   };
-  const immediate = await readLongPollResponse(ctx, streamId, meta, waiter);
-  if (immediate.status !== 204) return immediate;
+  if (offset < meta.tail_offset) {
+    const response = await readLongPollResponse(ctx, streamId, meta, waiter);
+    // Only a client that is following along has a cursor. If it is one step
+    // behind, a write landed between its polls. Waiting batches that write too.
+    // Otherwise a busy stream would answer every poll at once.
+    const following = waiter.cursor && response.headers.get(HEADER_STREAM_UP_TO_DATE) === "true";
+    if (!following || response.status !== 200) return response;
+  }
   // #endregion docs-long-poll-immediate
 
   // #region docs-long-poll-wait
@@ -165,17 +180,24 @@ export async function handleLongPoll(
   ctx.state.acceptWebSocket(server, [LONG_POLL_TAG]);
   server.serializeAttachment(waiter);
 
-  // A write may have landed since the read above, too early to find this socket.
+  // There may be data already, from before this socket could be found.
   await wakeLongPolls(ctx, streamId, [server]);
 
-  return new Response(null, { status: 101, webSocket: client, headers: immediate.headers });
+  const headers = buildLongPollHeaders({
+    meta,
+    nextOffsetHeader: await ctx.encodeOffset(streamId, meta, offset),
+    upToDate: offset >= meta.tail_offset,
+    closedAtTail: false,
+    cursor: generateResponseCursor(waiter.cursor),
+  });
+  headers.set("Cache-Control", "no-store");
+  return new Response(null, { status: 101, webSocket: client, headers });
 }
 // #endregion docs-long-poll-wait
 
 /**
- * Answer every waiting long-poll that a write, close or delete affects. The
- * edge worker applies the delay, so no timer keeps this object awake. The first
- * waiter gets none, so its response is cached before the others reconnect.
+ * Tell every waiting long-poll that a write, close or delete affects. The first
+ * waiter gets no stagger, so its response is cached before the others reconnect.
  */
 // #region docs-long-poll-wake
 export async function wakeLongPolls(
@@ -186,36 +208,48 @@ export async function wakeLongPolls(
   if (sockets.length === 0) return;
 
   const meta = await ctx.getStream(streamId);
+  const final = !meta || meta.closed === 1;
   let woken = 0;
   for (const ws of sockets) {
     try {
-      const waiter = ws.deserializeAttachment() as LongPollWaiter | null;
-      if (!waiter) continue; // already answered
-      if (meta && meta.tail_offset <= waiter.offset && meta.closed !== 1) continue;
-      // Before any await, because another wake can overlap this one.
-      ws.serializeAttachment(null);
-
-      const response = meta
-        ? await readLongPollResponse(ctx, streamId, meta, waiter)
-        : errorResponse(404, ErrorCode.STREAM_NOT_FOUND, "stream not found");
-      const body = await response.arrayBuffer();
-      const answer: LongPollAnswer = {
-        status: response.status,
-        headers: [...response.headers],
-        delayMs: woken === 0 ? 0 : Math.random() * LONGPOLL_STAGGER_MS,
-      };
-      if (body.byteLength > 0) ws.send(body);
-      ws.send(JSON.stringify(answer));
-      ws.close(1000, "answered");
+      const waiter = ws.deserializeAttachment() as LongPollWaiter;
+      if (waiter.notified) continue;
+      if (!final && meta.tail_offset <= waiter.offset) continue;
+      ws.serializeAttachment({ ...waiter, notified: true });
+      send(ws, {
+        type: "ready",
+        staggerMs: woken === 0 ? 0 : Math.random() * LONGPOLL_STAGGER_MS,
+        final,
+      });
       woken += 1;
     } catch (e) {
       logWarn({ streamId, component: "long-poll-wake" }, "failed to wake long-poll", e);
-      try {
-        ws.close(1011, "wake error");
-      } catch {
-        /* already closed */
-      }
     }
   }
 }
 // #endregion docs-long-poll-wake
+
+/** The edge worker asked for its answer: send everything there is by now. */
+// #region docs-long-poll-answer
+export async function answerLongPoll(ctx: StreamContext, ws: WebSocket): Promise<void> {
+  const waiter = ws.deserializeAttachment() as LongPollWaiter;
+  const { streamId } = waiter;
+  try {
+    const meta = await ctx.getStream(streamId);
+    const response = meta
+      ? await readLongPollResponse(ctx, streamId, meta, waiter)
+      : errorResponse(404, ErrorCode.STREAM_NOT_FOUND, "stream not found");
+    const body = await response.arrayBuffer();
+    if (body.byteLength > 0) ws.send(body);
+    send(ws, { type: "answer", status: response.status, headers: [...response.headers] });
+    ws.close(1000, "answered");
+  } catch (e) {
+    logWarn({ streamId, component: "long-poll-answer" }, "failed to answer long-poll", e);
+    ws.close(1011, "answer error");
+  }
+}
+// #endregion docs-long-poll-answer
+
+function send(ws: WebSocket, message: LongPollMessage): void {
+  ws.send(JSON.stringify(message));
+}

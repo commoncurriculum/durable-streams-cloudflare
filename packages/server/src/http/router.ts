@@ -16,6 +16,7 @@ import { authenticationMiddleware } from "./middleware/authentication";
 import { authorizationMiddleware } from "./middleware/authorization";
 import { timingMiddleware, createTimer } from "./middleware/timing";
 import { bridgeLongPollViaWebSocket } from "./middleware/long-poll-bridge";
+import type { LongPollSettings } from "./middleware/long-poll-bridge";
 import { createEdgeCacheMiddleware } from "./middleware/edge-cache";
 import { bodySizeLimit } from "./middleware/body-size";
 import { rejectEmptyQueryParams } from "./middleware/query-validation";
@@ -90,9 +91,7 @@ export type BaseEnv = {
   FANOUT_QUEUE?: Queue<FanoutQueueMessage>;
   FANOUT_QUEUE_THRESHOLD?: string;
   MAX_INLINE_FANOUT?: string;
-  /** How long an idle long-poll waits before 204. Default: 25000. */
-  LONG_POLL_TIMEOUT_MS?: string;
-};
+} & LongPollSettings;
 
 export { PROJECT_ID_PATTERN } from "./shared/stream-path";
 
@@ -309,7 +308,7 @@ export function createStreamWorker<E extends BaseEnv = BaseEnv>(): ExportedHandl
     const doneOrigin = createTimer(c, "edge.origin");
     const isLongPoll = c.req.method === "GET" && c.req.query("live") === "long-poll";
     const response = isLongPoll
-      ? await bridgeLongPollViaWebSocket(stub, c.req.raw, c.env.LONG_POLL_TIMEOUT_MS)
+      ? await bridgeLongPollViaWebSocket(stub, c.req.raw, c.env)
       : await stub.routeStreamRequest(doKey, c.req.raw);
     doneOrigin();
     return response;

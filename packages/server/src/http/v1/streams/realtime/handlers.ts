@@ -360,8 +360,9 @@ export async function broadcastWebSocketControl(
   }
 }
 
-export function closeAllWebSockets(ctx: StreamContext): void {
-  const sockets = ctx.getWebSockets();
+/** Close the sockets behind SSE clients. Long-polls get a proper answer instead. */
+export function closeSseWebSockets(ctx: StreamContext, streamId: string): void {
+  const sockets = ctx.getWebSockets(streamId);
   for (const ws of sockets) {
     try {
       ws.close(1000, "stream deleted");
