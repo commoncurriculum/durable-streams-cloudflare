@@ -209,12 +209,11 @@ export class StreamDO extends DurableObject<StreamEnv> {
   }
 
   webSocketClose(ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): void {
-    if (this.ctx.getTags(ws).includes(LONG_POLL_TAG)) {
-      // Complete the close handshake, so the socket stops counting as a waiter.
-      ws.close();
-      return;
-    }
-    if (this.env.METRICS) {
+    // Compatibility dates before 2026-04-07 need this to finish closing. Until
+    // then the socket is still listed by getWebSockets().
+    ws.close();
+    // The metric below counts SSE clients leaving, not polls ending.
+    if (this.env.METRICS && !this.ctx.getTags(ws).includes(LONG_POLL_TAG)) {
       try {
         const attachment = ws.deserializeAttachment() as {
           streamId?: string;

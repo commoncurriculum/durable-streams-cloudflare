@@ -213,6 +213,39 @@ describe("long-poll waiting", () => {
     expect(result.text).toBe("world");
   });
 
+  it("answers a poll once when two wakes overlap", async () => {
+    const tail = await createStream("s", "hello");
+    const poll = request(`s?offset=${tail}&live=long-poll`);
+    await waitForSockets("s", 1);
+
+    const sent = await runInDurableObject(stub("s"), async (instance, state) => {
+      const { storage, readPath } = instance as unknown as {
+        storage: StreamDoStorage;
+        readPath: ReadPath;
+      };
+      const [ws] = state.getWebSockets("long-poll");
+      let answers = 0;
+      const send = ws.send.bind(ws);
+      ws.send = (data) => {
+        if (typeof data === "string") answers += 1;
+        send(data);
+      };
+      const id = `${project}/s`;
+      const meta = await storage.getStream(id);
+      const ctx = {
+        getWebSockets: () => [ws],
+        getStream: async () => ({ ...meta!, closed: 1 }),
+        readFromOffset: readPath.readFromOffset.bind(readPath),
+        encodeOffset: async () => tail,
+      } as unknown as StreamContext;
+      await Promise.all([wakeLongPolls(ctx, id), wakeLongPolls(ctx, id)]);
+      return answers;
+    });
+
+    expect(sent).toBe(1);
+    expect((await poll).status).toBe(204);
+  });
+
   it("outlives a client that disconnects, for readers sharing its request", async () => {
     const tail = await createStream("s", "hello");
     const ctx = createExecutionContext();
@@ -273,6 +306,24 @@ describe("long-poll waiting", () => {
     // Timers die with the request, so cleanup must be part of its background work.
     await waitOnExecutionContext(ctx);
     expect(inFlight.size).toBe(0);
+  });
+
+  it("does not tie the shared request to the first client's connection", async () => {
+    const client = new AbortController();
+    let forwarded: Request | undefined;
+    const stub = {
+      fetch: async (request: Request) => {
+        forwarded = request;
+        return new Response("ok");
+      },
+    } as unknown as Parameters<typeof bridgeLongPollViaWebSocket>[0];
+    await bridgeLongPollViaWebSocket(
+      stub,
+      new Request("https://edge.test/?live=long-poll", { signal: client.signal }),
+      undefined,
+    );
+    client.abort();
+    expect(forwarded!.signal.aborted).toBe(false);
   });
 
   it("never delivers half an answer when the poll times out", async () => {

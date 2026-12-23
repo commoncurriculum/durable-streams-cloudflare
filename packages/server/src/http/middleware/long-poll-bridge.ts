@@ -16,8 +16,9 @@ export async function bridgeLongPollViaWebSocket(
 ): Promise<Response> {
   const headers = new Headers(request.headers);
   headers.set("Upgrade", "websocket");
-  // Must use stub.fetch(): RPC can't return a WebSocket.
-  const response = await stub.fetch(new Request(request, { headers }));
+  // Must use stub.fetch(): RPC can't return a WebSocket. Copying the request
+  // would copy its abort signal, and other readers may share this answer.
+  const response = await stub.fetch(new Request(request.url, { headers }));
   const ws = response.webSocket;
   if (!ws) return response;
 

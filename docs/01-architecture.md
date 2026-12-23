@@ -135,7 +135,7 @@ Producer IDs must match `^[a-zA-Z0-9_\-:.]{1,256}$`.
 | `hono.ts` | CORS helpers (`applyCorsHeaders`). Historical name — core does not use Hono for routing. |
 | `handlers/read.ts` | `GET`/`HEAD` — offset resolution, cache headers, ETag, WebSocket upgrade (`?live=ws-internal`) |
 | `handlers/write.ts` | `PUT`/`POST`/`DELETE` — validation, execution, broadcast to all transports |
-| `handlers/realtime.ts` | Long-poll (`handleLongPoll`, `wakeLongPolls`), SSE (`SseState`), WebSocket bridge (`WsAttachment`), broadcast functions |
+| `handlers/realtime.ts` | Long-poll (`handleLongPoll`, `wakeLongPolls`), SSE event format, WebSocket bridge (`WsAttachment`), broadcast functions |
 
 ### Stream Logic (`src/stream/`)
 

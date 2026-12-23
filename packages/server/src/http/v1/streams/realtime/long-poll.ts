@@ -192,6 +192,8 @@ export async function wakeLongPolls(
       const waiter = ws.deserializeAttachment() as LongPollWaiter | null;
       if (!waiter) continue; // already answered
       if (meta && meta.tail_offset <= waiter.offset && meta.closed !== 1) continue;
+      // Before any await, because another wake can overlap this one.
+      ws.serializeAttachment(null);
 
       const response = meta
         ? await readLongPollResponse(ctx, streamId, meta, waiter)
@@ -202,7 +204,6 @@ export async function wakeLongPolls(
         headers: [...response.headers],
         delayMs: woken === 0 ? 0 : Math.random() * LONGPOLL_STAGGER_MS,
       };
-      ws.serializeAttachment(null);
       if (body.byteLength > 0) ws.send(body);
       ws.send(JSON.stringify(answer));
       ws.close(1000, "answered");
