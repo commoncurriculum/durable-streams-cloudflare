@@ -3,10 +3,28 @@ main = "src/http/worker.ts"
 compatibility_date = "2026-02-02"
 compatibility_flags = []
 
+# Workers Cache (docs/14-workers-cache.md). The default entrypoint MUST stay
+# uncached: a cache HIT skips the Worker, and with it the JWT check. It
+# authorizes each read, then forwards it to CachedStreamReader.
+[cache]
+enabled = true
+
+[exports.default]
+type = "worker"
+
+[exports.default.cache]
+enabled = false
+
+[exports.CachedStreamReader]
+type = "worker"
+
+[exports.CachedStreamReader.cache]
+enabled = true
+
 [durable_objects]
 bindings = [
   { name = "STREAMS", class_name = "StreamDO" },
-  { name = "SUBSCRIPTION_DO", class_name = "SubscriptionDO" },
+  { name = "SUBSCRIPTION_DO", class_name = "StreamSubscribersDO" },
   { name = "ESTUARY_DO", class_name = "EstuaryDO" },
 ]
 
@@ -16,7 +34,7 @@ new_sqlite_classes = ["StreamDO"]
 
 [[migrations]]
 tag = "v2"
-new_sqlite_classes = ["SubscriptionDO"]
+new_sqlite_classes = ["StreamSubscribersDO"]
 
 [[migrations]]
 tag = "v3"

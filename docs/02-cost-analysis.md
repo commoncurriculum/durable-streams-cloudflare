@@ -2,6 +2,8 @@
 
 Every major architectural decision in this system was driven by Cloudflare's billing model. This chapter documents the cost analysis that motivated the move from SSE-on-DO to WebSocket Hibernation, from Worker-only caching to CDN request collapsing, and ultimately to the VPS proxy architecture.
 
+> **The proxy described here has been removed.** The free CDN HITs in this chapter no longer apply: with Workers Cache every read is billed as a Worker request. See [Chapter 14](14-workers-cache.md) for the comparison.
+
 ## Cloudflare Pricing Reference
 
 | Resource | Rate | Included (Workers Paid $5/mo) |
@@ -97,7 +99,9 @@ The 650x cost reduction from $11,700 to $18 comes from two insights stacked toge
 1. **WebSocket Hibernation** eliminates DO duration billing (~100x cheaper)
 2. **CDN request collapsing** eliminates Worker execution for HITs (~100x cheaper again)
 
-## Why the VPS Proxy Exists
+## Why the VPS Proxy Existed
+
+> **Historical:** the nginx proxy was removed in favor of Workers Cache. See [Chapter 14](14-workers-cache.md), including how the cost changes.
 
 Cloudflare CDN cannot proxy directly to a Cloudflare Worker — you can't point a CDN-proxied CNAME at a `*.workers.dev` domain. The VPS (nginx on a $6/month DigitalOcean droplet or free Oracle Cloud VM) exists solely to bridge this gap:
 

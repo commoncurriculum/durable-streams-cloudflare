@@ -43,6 +43,8 @@ Internal design notes organized chronologically. The central question: how to de
 
 13. **[CORS Configuration](13-cors-configuration.md)** -- Per-project CORS origins stored in REGISTRY KV. Migration guide from the removed `CORS_ORIGINS` env var.
 
+14. **[Workers Cache](14-workers-cache.md)** -- How reads are cached without the nginx proxy: auth in front of the cache, what is shared, cost compared with the CDN, and how to verify a deployment.
+
 ## Reading Order
 
 **End-to-end system understanding**: 1 -> 2 -> 3 -> 9
@@ -67,4 +69,3 @@ These packages have their own READMEs and are not covered in the design chapters
 | `packages/cli/` | Setup wizard for new projects — scaffolds Cloudflare resources (R2 buckets, KV namespaces) and deploys workers. |
 | `packages/admin-core/` | Admin dashboard for the core worker (TanStack Start app). Uses core's RPC interface via service bindings. |
 | `packages/admin-subscription/` | Admin dashboard for the subscription worker (TanStack Start app). Uses subscription's RPC interface via service bindings. |
-| `packages/proxy/` | Nginx reverse proxy configuration for CDN routing. See Chapter 2 (why the proxy exists) and Chapter 7 (IPv6 fix, elimination options). |

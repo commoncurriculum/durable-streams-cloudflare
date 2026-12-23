@@ -86,6 +86,10 @@ export function createEdgeCacheMiddleware(inFlight: Map<string, Promise<InFlight
       );
     }
 
+    // By now the request is authorized, so a miss may be answered from the
+    // shared Workers Cache. Client-requested bypasses go straight to the DO.
+    c.set("useWorkersCache", cacheStatus === "MISS");
+
     try {
       await next();
     } catch (err) {

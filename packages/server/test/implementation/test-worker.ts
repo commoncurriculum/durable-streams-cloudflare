@@ -1,7 +1,12 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { SignJWT } from "jose";
 import { type } from "arktype";
-import { StreamDO, StreamSubscribersDO, EstuaryDO } from "../../src/http/worker";
+import {
+  CachedStreamReader,
+  StreamDO,
+  StreamSubscribersDO,
+  EstuaryDO,
+} from "../../src/http/worker";
 import { createStreamWorker } from "../../src/http/worker";
 import type { BaseEnv } from "../../src/http/worker";
 import type { FanoutQueueMessage } from "../../src/http/v1/estuary/types";
@@ -286,4 +291,4 @@ export default class TestCoreWorker extends WorkerEntrypoint<BaseEnv> {
   }
 }
 
-export { StreamDO, StreamSubscribersDO, EstuaryDO };
+export { CachedStreamReader, StreamDO, StreamSubscribersDO, EstuaryDO };

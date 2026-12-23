@@ -1,6 +1,6 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { SignJWT } from "jose";
-import { StreamDO } from "../../../src/http/worker";
+import { CachedStreamReader, StreamDO } from "../../../src/http/worker";
 import { createStreamWorker } from "../../../src/http/worker";
 import type { BaseEnv } from "../../../src/http/worker";
 
@@ -94,4 +94,4 @@ export default class TestCoreWorkerAuth extends WorkerEntrypoint<BaseEnv> {
   }
 }
 
-export { StreamDO };
+export { CachedStreamReader, StreamDO };

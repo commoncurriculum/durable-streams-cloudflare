@@ -49,13 +49,14 @@ npm install @durable-streams-cloudflare/server
 ```ts
 import {
   ServerWorker,
+  CachedStreamReader,
   StreamDO,
-  SubscriptionDO,
+  StreamSubscribersDO,
   EstuaryDO,
 } from "@durable-streams-cloudflare/server";
 
 export default ServerWorker;
-export { StreamDO, SubscriptionDO, EstuaryDO };
+export { CachedStreamReader, StreamDO, StreamSubscribersDO, EstuaryDO };
 ```
 
 `wrangler.toml`:
@@ -65,10 +66,27 @@ name = "durable-streams-server"
 main = "src/worker.ts"
 compatibility_date = "2026-02-02"
 
+# Workers Cache. Never enable it on the default entrypoint: a cache HIT skips
+# the Worker, and with it the JWT check. See docs/14-workers-cache.md.
+[cache]
+enabled = true
+
+[exports.default]
+type = "worker"
+
+[exports.default.cache]
+enabled = false
+
+[exports.CachedStreamReader]
+type = "worker"
+
+[exports.CachedStreamReader.cache]
+enabled = true
+
 [durable_objects]
 bindings = [
   { name = "STREAMS", class_name = "StreamDO" },
-  { name = "SUBSCRIPTION_DO", class_name = "SubscriptionDO" },
+  { name = "SUBSCRIPTION_DO", class_name = "StreamSubscribersDO" },
   { name = "ESTUARY_DO", class_name = "EstuaryDO" },
 ]
 
@@ -78,7 +96,7 @@ new_sqlite_classes = ["StreamDO"]
 
 [[migrations]]
 tag = "v2"
-new_sqlite_classes = ["SubscriptionDO"]
+new_sqlite_classes = ["StreamSubscribersDO"]
 
 [[migrations]]
 tag = "v3"

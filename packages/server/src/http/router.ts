@@ -17,6 +17,7 @@ import { timingMiddleware, createTimer } from "./middleware/timing";
 import { createEdgeCacheMiddleware } from "./middleware/edge-cache";
 import { bodySizeLimit } from "./middleware/body-size";
 import { rejectEmptyQueryParams } from "./middleware/query-validation";
+import { readThroughWorkersCache } from "./workers-cache";
 
 // Limits
 import { MAX_APPEND_BYTES } from "./shared/limits";
@@ -110,6 +111,7 @@ export function createStreamWorker<E extends BaseEnv = BaseEnv>(): ExportedHandl
       streamPath: string | null;
       corsOrigin: string | null;
       streamMeta: StreamMeta | null;
+      useWorkersCache: boolean;
     };
   };
 
@@ -302,7 +304,8 @@ export function createStreamWorker<E extends BaseEnv = BaseEnv>(): ExportedHandl
     const doKey = c.get("streamPath");
     const stub = c.env.STREAMS.getByName(doKey);
     const doneOrigin = createTimer(c, "edge.origin");
-    const response = await stub.routeStreamRequest(doKey, c.req.raw);
+    const cached = c.get("useWorkersCache") ? await readThroughWorkersCache(c.req.raw) : null;
+    const response = cached ?? (await stub.routeStreamRequest(doKey, c.req.raw));
     doneOrigin();
     return response;
   };

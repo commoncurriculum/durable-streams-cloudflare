@@ -53,13 +53,20 @@ export async function lookupEdgeCache(
 }
 
 /**
- * Store a cacheable 200 response in the edge cache. Returns true if stored.
+ * Whether a 200 read may be stored in a cache shared between clients.
  *
- * Caches mid-stream reads (immutable data) and long-poll reads (cursor rotation
- * prevents stale loops, enables request collapsing). Plain GET at-tail responses
- * are NOT cached — data can change as appends arrive, and caching them breaks
- * read-after-write consistency.
+ * Mid-stream reads (immutable data) and long-poll reads (cursor rotation
+ * prevents stale loops, enables request collapsing) may. Plain GET at-tail
+ * responses may NOT — data can change as appends arrive, and caching them
+ * breaks read-after-write consistency.
  */
+export function isSharedCacheable(response: Response, isLongPoll: boolean): boolean {
+  const cc = response.headers.get("Cache-Control") ?? "";
+  const atTail = response.headers.get(HEADER_STREAM_UP_TO_DATE) === "true";
+  return !cc.includes("no-store") && (!atTail || isLongPoll);
+}
+
+/** Store a cacheable 200 response in the edge cache. Returns true if stored. */
 export function storeInEdgeCache(
   waitUntil: (p: Promise<unknown>) => void,
   cacheUrl: string,
@@ -68,14 +75,12 @@ export function storeInEdgeCache(
   url: URL,
   wrapped: Response,
 ): boolean {
-  const cc = wrapped.headers.get("Cache-Control") ?? "";
-  const atTail = wrapped.headers.get(HEADER_STREAM_UP_TO_DATE) === "true";
   // Don't cache responses at bare URLs for streams with a reader key.
   // Without this guard, an authenticated client without ?rk would populate
   // a cache entry at a guessable URL that anyone could then hit.
   const hasReaderKey = streamMeta?.readerKey;
   const urlHasRk = url.searchParams.has("rk");
-  if (!cc.includes("no-store") && (!atTail || isLongPoll) && !(hasReaderKey && !urlHasRk)) {
+  if (isSharedCacheable(wrapped, isLongPoll) && !(hasReaderKey && !urlHasRk)) {
     waitUntil(caches.default.put(cacheUrl, wrapped.clone()));
     return true;
   }

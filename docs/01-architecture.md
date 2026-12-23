@@ -29,38 +29,36 @@ A single Cloudflare Worker routes all traffic to a **Durable Object per stream**
 
 ### Deployed Request Path
 
-The diagram above shows the core protocol layer. In production, requests traverse additional infrastructure layers before reaching the edge worker:
+The diagram above shows the core protocol layer. In production, clients reach the Worker on a Custom Domain, and reads pass through Workers Cache on their way to the DO:
 
 ```
-                    CDN HIT ($0)
-                  ┌────────────────┐
-   Client ──────>│  Cloudflare CDN │──── cached response
-                  │  (PoP edge)    │
-                  └───────┬────────┘
-                          │ CDN MISS
-                          v
-                  ┌────────────────┐
-                  │  Nginx VPS     │     (Ch. 2: why the proxy exists)
-                  │  (reverse      │     (Ch. 7: IPv6 fix, elimination options)
-                  │   proxy)       │
-                  └───────┬────────┘
-                          │
-                          v
-                  ┌──────────────────────────────────────────────────┐
-                  │                   Edge Worker                    │
-                  │  Auth · CORS · Edge Cache · SSE Bridge · Route  │
-                  │  (Ch. 5: cache policy, Ch. 6: request collapsing)│
-                  └───────┬──────────────────────────────────────────┘
-                          │
-                          v
-                  ┌──────────────────────────────────────────────────┐
-                  │               StreamDO (per stream)              │
-                  │  SQLite hot log · R2 cold segments               │
-                  │  Hibernation API WebSockets (live readers)       │
-                  └──────────────────────────────────────────────────┘
+   Client
+     │
+     v
+┌──────────────────────────────────────────────────┐
+│         Edge Worker (default entrypoint)         │
+│  Auth · CORS · Edge Cache · SSE Bridge · Route   │
+│  (Ch. 5: cache policy, Ch. 6: request collapsing)│
+└───────┬──────────────────────────────────────────┘
+        │ authorized reads
+        v
+┌──────────────────────────────────────────────────┐
+│          Workers Cache (Ch. 14)                  │──── HIT: cached response
+└───────┬──────────────────────────────────────────┘
+        │ MISS
+        v
+┌──────────────────────────────────────────────────┐
+│          CachedStreamReader (no auth)            │
+└───────┬──────────────────────────────────────────┘
+        v
+┌──────────────────────────────────────────────────┐
+│               StreamDO (per stream)              │
+│  SQLite hot log · R2 cold segments               │
+│  Hibernation API WebSockets (live readers)       │
+└──────────────────────────────────────────────────┘
 ```
 
-CDN HITs cost $0 (no Worker execution) -- this is the key cost insight from Chapter 2. The VPS proxy exists because Cloudflare's CDN cannot directly proxy to a `*.workers.dev` domain. Chapter 7 documents the CDN coalescing behavior and potential proxy elimination via Workers Routes.
+Writes, SSE and uncacheable reads go from the edge worker straight to the DO.
 
 ## Design Decisions
 
